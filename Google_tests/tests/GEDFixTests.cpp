@@ -1,0 +1,307 @@
+// Regression tests for the GED fixes of PLAN.md Phase 4 (P-41..P-45, P-27).
+//
+// The edit-path property test is the GoogleTest port of the audit's scratchpad/t/ep.cpp: random graph pairs
+// with random partial node maps (GEDLIB's sentinel for "not mapped"), every strategy list, and the check that
+// the last graph of the path equals the target graph under target_to_current.
+
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <random>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "libGraphGED.h"
+#include "test_utils.h"
+
+namespace {
+
+// GEDLIB marks unmapped nodes with ged::GEDGraph::dummy_node() == SIZE_MAX - 1
+const NodeId DUMMY = std::numeric_limits<NodeId>::max() - 1;
+
+enum class LabelMode { Labeled, Unlabeled };
+
+/// A random UDataGraph on n nodes: labels in [0, nl), edge labels in [0, el). With feat2 the nodes carry
+/// two features {l, 2l + 0.5}, otherwise one {l}. Unlabeled graphs are UNLABELED (no labels passed).
+UDataGraph RandomDataGraph(int n, std::mt19937& r, double p, int nl, int el, bool feat2, LabelMode mode) {
+    UDataGraph g;
+    g.set_edge_data_names({{"label", 0}});
+    g.set_node_data_names({{"label", 0}, {"f", 1}});
+    if (mode == LabelMode::Labeled) {
+        Labels labels;
+        std::vector<std::vector<double>> data;
+        for (int i = 0; i < n; ++i) {
+            const Label l = r() % nl;
+            labels.push_back(l);
+            data.push_back(feat2 ? std::vector<double>{double(l), 2.0 * l + 0.5} : std::vector<double>{double(l)});
+        }
+        if (n) g.AddNodes(n, labels, data);
+    } else if (n) {
+        // no labels; the features are those of label 0, so that "same label" still implies "same features"
+        // (GED only looks at labels, a relabel is what copies the features)
+        const std::vector<double> zero = feat2 ? std::vector<double>{0.0, 0.5} : std::vector<double>{0.0};
+        g.AddNodes(n, Labels{}, std::vector<std::vector<double>>(n, zero));
+    }
+    std::bernoulli_distribution b(p);
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+            if (b(r)) g.AddEdge(i, j, std::vector<double>{double(r() % el)}, true);
+    return g;
+}
+
+GraphStruct RandomGraphStruct(int n, std::mt19937& r, double p, int nl, LabelMode mode) {
+    Labels labels;
+    if (mode == LabelMode::Labeled) {
+        for (int i = 0; i < n; ++i) labels.push_back(r() % nl);
+    }
+    GraphStruct g("g", (INDEX) n, labels);
+    std::bernoulli_distribution b(p);
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j)
+            if (b(r)) g.AddEdge(i, j);
+    return g;
+}
+
+/// A random partial bijection between n1 source and n2 target nodes, in GEDLIB's format.
+std::pair<Nodes, Nodes> RandomNodeMap(int n1, int n2, std::mt19937& r) {
+    std::vector<NodeId> perm(n2);
+    std::iota(perm.begin(), perm.end(), 0);
+    std::shuffle(perm.begin(), perm.end(), r);
+    Nodes forward(n1, DUMMY), backward(n2, DUMMY);
+    const int k = std::min(n1, n2);
+    const int m = k ? static_cast<int>(r() % (k + 1)) : 0;
+    std::vector<NodeId> src(n1);
+    std::iota(src.begin(), src.end(), 0);
+    std::shuffle(src.begin(), src.end(), r);
+    for (int i = 0; i < m; ++i) {
+        forward[src[i]] = perm[i];
+        backward[perm[i]] = src[i];
+    }
+    return {forward, backward};
+}
+
+std::vector<std::vector<EditPathStrategy>> StrategyLists() {
+    using S = EditPathStrategy;
+    std::vector<std::vector<EditPathStrategy>> lists = {
+        {S::Random},
+        {S::Random, S::DeleteIsolatedNodes},
+        {S::DeleteEdges, S::DeleteNodes, S::InsertNodes, S::InsertEdges, S::RelabelEdges, S::RelabelNodes},
+        {S::InsertEdges, S::InsertNodes, S::DeleteEdges, S::DeleteNodes, S::RelabelEdges, S::RelabelNodes},
+        {S::DeleteNodes},
+        {S::InsertEdges},
+        {S::DeleteIsolatedNodes},
+    };
+    for (auto& s : lists) {
+        EXPECT_TRUE(GetValidStrategy(s));
+    }
+    return lists;
+}
+
+/// Empty when the path is correct, otherwise a comma-separated list of the failed checks.
+template<typename T>
+std::string CheckEditPath(const EditPath<T>& path, size_t number_of_operations, const T& target) {
+    std::string err;
+    auto add = [&](const std::string& e) { if (err.find(e) == std::string::npos) err += e + ","; };
+    const T& fin = path.edit_path_graphs.back();
+    if (path.sequence_of_operations.size() > number_of_operations) add("len>ops");
+    if (path.sequence_of_operations.size() < number_of_operations) add("len<ops");
+    if (path.edit_path_graphs.size() != path.sequence_of_operations.size() + 1) add("graphs!=ops+1");
+    if (path.sequence_of_operations_current.size() != path.sequence_of_operations.size()) add("current!=ops");
+    if (fin.nodes() != target.nodes()) add("nodes");
+    if (fin.edges() != target.edges()) add("edges");
+    if (fin.nodes() == target.nodes()) {
+        for (NodeId t = 0; t < target.nodes(); ++t) {
+            const NodeId c = path.target_to_current[t];
+            if (c >= fin.nodes()) { add("t2c"); break; }
+            if (fin.label(c) != target.label(t)) add("nodelabel");
+            if (fin.GetNodeData(c) != target.GetNodeData(t)) add("nodedata");
+            for (NodeId u = 0; u < target.nodes(); ++u) {
+                if (u == t) continue;
+                const NodeId cu = path.target_to_current[u];
+                if (cu >= fin.nodes()) continue;
+                if (fin.IsEdge(c, cu) != target.IsEdge(t, u)) add("adj");
+                else if (target.IsEdge(t, u) && fin.GetEdgeData({c, cu}) != target.GetEdgeData({t, u})) add("edgedata");
+            }
+        }
+    }
+    return err;
+}
+
+struct PropertyResult {
+    int fails = 0;
+    int total = 0;
+    std::map<std::string, int> why;
+};
+
+template<typename MakeGraph>
+PropertyResult RunEditPathProperty(int iterations, MakeGraph make) {
+    PropertyResult result;
+    const auto lists = StrategyLists();
+    for (int it = 0; it < iterations; ++it) {
+        std::mt19937 r(it);
+        const int n1 = 1 + r() % 6, n2 = 1 + r() % 6;
+        auto g1 = make(n1, r, 0);
+        auto g2 = make(n2, r, 1);
+        using T = decltype(g1);
+        g1.SetName("A");
+        g2.SetName("B");
+        GEDEvaluation<T> ev;
+        ev.graphs = {&g1, &g2};
+        ev.node_mapping = RandomNodeMap(n1, n2, r);
+        ev.distance = 0;
+        for (size_t si = 0; si < lists.size(); ++si) {
+            ++result.total;
+            std::unordered_set<EditOperation, EditOperationHash> ops;
+            ev.get_edit_operations(ops);
+            EditPath<T> path;
+            std::string err;
+            try {
+                ev.get_edit_path(path, it, false, lists[si]);
+                err = CheckEditPath(path, ops.size(), g2);
+            } catch (const std::exception& e) {
+                err = std::string("throw:") + e.what();
+            }
+            if (!err.empty()) {
+                ++result.fails;
+                ++result.why[std::to_string(si) + ":" + err];
+            }
+        }
+    }
+    return result;
+}
+
+std::string Describe(const PropertyResult& r) {
+    std::string s = std::to_string(r.fails) + "/" + std::to_string(r.total) + " wrong\n";
+    for (const auto& [k, v] : r.why) s += "  strategy " + k + " x" + std::to_string(v) + "\n";
+    return s;
+}
+
+constexpr int kQuickIterations = 300;
+constexpr int kFullIterations = 3000;
+
+auto DataGraphMaker(bool feat2, LabelMode mode1, LabelMode mode2) {
+    return [=](int n, std::mt19937& r, int which) {
+        return RandomDataGraph(n, r, 0.4, 3, 2, feat2, which == 0 ? mode1 : mode2);
+    };
+}
+
+} // namespace
+
+// ---------------------------------------------------------------- P-41: edit-path construction
+
+TEST(GEDEditPathProperty, OneFeature) {
+    const auto r = RunEditPathProperty(kQuickIterations, DataGraphMaker(false, LabelMode::Labeled, LabelMode::Labeled));
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+TEST(GEDEditPathProperty, TwoFeatures) {
+    // C4-03: inserted nodes used to get {label} as their features
+    const auto r = RunEditPathProperty(kQuickIterations, DataGraphMaker(true, LabelMode::Labeled, LabelMode::Labeled));
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+TEST(GEDEditPathProperty, UnlabeledSourceLabeledTarget) {
+    // K6: graphs built with AddNodes(n) are UNLABELED; GEDLIB treats them as label 0 everywhere
+    const auto r = RunEditPathProperty(kQuickIterations, DataGraphMaker(false, LabelMode::Unlabeled, LabelMode::Labeled));
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+TEST(GEDEditPathProperty, LabeledSourceUnlabeledTarget) {
+    const auto r = RunEditPathProperty(kQuickIterations, DataGraphMaker(false, LabelMode::Labeled, LabelMode::Unlabeled));
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+TEST(GEDEditPathProperty, BothUnlabeled) {
+    const auto r = RunEditPathProperty(kQuickIterations, DataGraphMaker(false, LabelMode::Unlabeled, LabelMode::Unlabeled));
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+TEST(GEDEditPathProperty, GraphStructLabeledAndUnlabeled) {
+    const auto r = RunEditPathProperty(kQuickIterations, [](int n, std::mt19937& g, int which) {
+        return RandomGraphStruct(n, g, 0.4, 3, which == 0 ? LabelMode::Unlabeled : LabelMode::Labeled);
+    });
+    EXPECT_EQ(r.fails, 0) << Describe(r);
+}
+
+// The full 3000 pairs x 7 strategies of the audit (ep.cpp). Run with --gtest_also_run_disabled_tests.
+TEST(GEDEditPathProperty, DISABLED_FullAuditRun) {
+    for (bool feat2 : {false, true}) {
+        const auto r = RunEditPathProperty(kFullIterations, DataGraphMaker(feat2, LabelMode::Labeled, LabelMode::Labeled));
+        EXPECT_EQ(r.fails, 0) << (feat2 ? "two features: " : "one feature: ") << Describe(r);
+    }
+}
+
+TEST(GEDEditPath, InsertionsBeforeDeletionsDoNotDuplicateNodes) {
+    // C4-01: the current graph grows beyond max(n1, n2) when insertions run first
+    UDataGraph g1;
+    g1.set_edge_data_names({{"label", 0}});
+    g1.set_node_data_names({{"label", 0}});
+    g1.AddNodes(3, {0, 1, 2}, {{0}, {1}, {2}});
+    UDataGraph g2;
+    g2.set_edge_data_names({{"label", 0}});
+    g2.set_node_data_names({{"label", 0}});
+    g2.AddNodes(3, {5, 6, 7}, {{5}, {6}, {7}});
+    g2.AddEdge(0, 1, std::vector<double>{1}, true);
+    g2.AddEdge(1, 2, std::vector<double>{1}, true);
+    GEDEvaluation<UDataGraph> ev;
+    ev.graphs = {&g1, &g2};
+    ev.node_mapping = {Nodes(3, DUMMY), Nodes(3, DUMMY)}; // delete everything, insert everything
+    std::unordered_set<EditOperation, EditOperationHash> ops;
+    ev.get_edit_operations(ops);
+    EXPECT_EQ(ops.size(), 3u + 3u + 2u);
+    EditPath<UDataGraph> path;
+    ev.get_edit_path(path, 1, false, {EditPathStrategy::InsertEdges, EditPathStrategy::InsertNodes,
+                                      EditPathStrategy::DeleteEdges, EditPathStrategy::DeleteNodes});
+    EXPECT_EQ(CheckEditPath(path, ops.size(), g2), "");
+    EXPECT_EQ(path.edit_path_graphs.back().nodes(), 3u);
+}
+
+TEST(GEDEditPath, UnlabeledToLabeledRelabelsLikeGEDLIB) {
+    // K6: GEDLIB charges a relabel for a mapped node whose labels differ, with label 0 for unlabelled nodes
+    GraphStruct g1("A", (INDEX) 3);
+    g1.AddEdge(0, 1);
+    GraphStruct g2("B", (INDEX) 3, Labels{0, 4, 4});
+    g2.AddEdge(0, 1);
+    GEDEvaluation<GraphStruct> ev;
+    ev.graphs = {&g1, &g2};
+    ev.node_mapping = {Nodes{0, 1, 2}, Nodes{0, 1, 2}};
+    std::unordered_set<EditOperation, EditOperationHash> ops;
+    ev.get_edit_operations(ops);
+    EXPECT_EQ(ops.size(), 2u); // nodes 1 and 2: 0 -> 4
+    for (const auto& op : ops) {
+        EXPECT_EQ(op.type, EditType::RELABEL);
+        EXPECT_EQ(op.operationObject, OperationObject::NODE);
+    }
+    EditPath<GraphStruct> path;
+    ev.get_edit_path(path);
+    EXPECT_EQ(CheckEditPath(path, ops.size(), g2), "");
+    EXPECT_EQ(path.edit_path_graphs.back().labels(), (Labels{0, 4, 4}));
+
+    // both unlabelled: nothing to relabel
+    GraphStruct g3("C", (INDEX) 3);
+    g3.AddEdge(0, 1);
+    ev.graphs = {&g1, &g3};
+    ev.get_edit_operations(ops);
+    EXPECT_TRUE(ops.empty());
+}
+
+TEST(GEDEditPath, ConnectivityIsOnlyComputedWhenAsked) {
+    // P-14 (GED side): an empty source graph used to crash in GetConnectivity
+    GraphStruct g1("A", (INDEX) 0);
+    GraphStruct g2("B", (INDEX) 2);
+    g2.AddEdge(0, 1);
+    GEDEvaluation<GraphStruct> ev;
+    ev.graphs = {&g1, &g2};
+    ev.node_mapping = {Nodes{}, Nodes{DUMMY, DUMMY}};
+    EditPath<GraphStruct> path;
+    ev.get_edit_path(path);
+    EXPECT_EQ(path.edit_path_graphs.size(), 4u); // 2 node insertions, 1 edge insertion
+    EditPath<GraphStruct> path_connected;
+    ev.get_edit_path(path_connected, 42, true);
+    EXPECT_EQ(path_connected.edit_path_graphs.size(), 4u);
+}

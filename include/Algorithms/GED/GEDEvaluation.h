@@ -8,6 +8,8 @@
 #include <numeric>
 #include <random>
 #include <set>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,7 +81,10 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
     }
 
     // Find relabeled nodes id is in SOURCE SPACE
-    if (graphs.first->labelType != LABEL_TYPE::UNLABELED && graphs.second->labelType != LABEL_TYPE::UNLABELED) {
+    // K6: GEDLIB gives every node of an UNLABELED graph the label 0 (AddGraphToGEDEnvironment) and charges
+    // a relabel when the mapped node's label differs. label() also reports 0 on an unlabelled graph, so the
+    // labels are compared whenever one of the graphs is labelled; two unlabelled graphs never relabel.
+    if (graphs.first->labelType != LABEL_TYPE::UNLABELED || graphs.second->labelType != LABEL_TYPE::UNLABELED) {
         source_id = 0;
         for (auto x : mapping_first) {
             if (x < mapping_second.size()) {
@@ -199,8 +204,10 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
 template <typename T>
 inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bool connected_only, std::vector<EditPathStrategy> strategies) const
 {
-    // TODO connected only not yet implemented
+    // connected_only does not change the path itself: CreateAllEditPaths filters the disconnected graphs.
+    // Here it only decides whether the connectivity of every step graph is computed (and cached).
     bool delete_isolated_nodes = false;
+    edit_path.compute_connectivity = connected_only;
     edit_path.total_costs = distance;
     edit_path.edit_operations.clear();
     get_edit_operations(edit_path.edit_operations);
@@ -208,9 +215,12 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
 
     // add first graph to edit path graphs
     edit_path.source_graph = graphs.first;
-    edit_path.source_graph->GetConnectivity();
     edit_path.target_graph = graphs.second;
-    edit_path.target_graph->GetConnectivity();
+    if (connected_only) {
+        // GetConnectivity cannot handle 0-node graphs (C4-14)
+        if (edit_path.source_graph->nodes() > 0) edit_path.source_graph->GetConnectivity();
+        if (edit_path.target_graph->nodes() > 0) edit_path.target_graph->GetConnectivity();
+    }
 
     edit_path.edit_path_graphs.clear();
     edit_path.edit_path_graphs.push_back(*edit_path.source_graph);
@@ -404,15 +414,14 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
 
 
 
-    // Go through the edit operations and apply them one by one
+    // Go through the edit operations and apply them one by one. Every iteration pops the front explicitly,
+    // so the loop always terminates (it used to spin when an operation was not removed by Update).
     while (!edit_path.remaining_operations.empty()) {
-        auto last_operation = EditOperation{};
-        auto next_operation = edit_path.remaining_operations.front();
-
-        if (last_operation == next_operation) {
-            std::cerr << "Error: Same edit operation applied twice in a row!" << std::endl;
-            std::cout << next_operation << "was not applied correctly!" << std::endl;
-            return;
+        const EditOperation next_operation = edit_path.remaining_operations.front();
+        edit_path.remaining_operations.pop_front();
+        if (!edit_path.IsRemaining(next_operation)) {
+            // already applied as part of an earlier operation (e.g. a node insertion done by add_edge)
+            continue;
         }
 
         if (next_operation.operationObject == OperationObject::EDGE) {
@@ -433,7 +442,12 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
                 relabel_node(edit_path, next_operation);
             }
         }
-        last_operation = next_operation;
+        if (edit_path.IsRemaining(next_operation)) {
+            // it would be applied a second time later on: the mapping or the path state is inconsistent
+            std::ostringstream message;
+            message << "get_edit_path: edit operation " << next_operation << " was not applied";
+            throw std::logic_error(message.str());
+        }
     }
 
     //     // first edge deletions
@@ -485,7 +499,9 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
     const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
     new_graph.SetName(name);
     new_graph.RemoveEdge(current_i, current_j);
-    new_graph.GetConnectivity();
+    if (edit_path.compute_connectivity) {
+        new_graph.GetConnectivity();
+    }
 
     edit_path.Update(std::move(new_graph), operation, current_operation);
 
@@ -563,6 +579,12 @@ inline void GEDEvaluation<T>::remove_node(EditPath<T> &edit_path, const EditOper
             // it could be that the remove edge operations already removed the node. Thus, we check again if the node still exists in the remaining_node_deletions
             return;
         }
+        current_node = edit_path.source_to_current[source_node];
+        if (edit_path.edit_path_graphs.back().degree(current_node) != 0) {
+            // RemoveNode would refuse, but the maps below would still be shifted (C4-10)
+            throw std::logic_error("get_edit_path: node " + std::to_string(source_node) +
+                                   " still has edges after its incident edge deletions");
+        }
     }
     // new graph
     T new_graph = edit_path.edit_path_graphs.back();
@@ -593,10 +615,12 @@ inline void GEDEvaluation<T>::add_edge(EditPath<T> &edit_path, const EditOperati
     NodeId current_i = edit_path.target_to_current[target_i];
     NodeId current_j = edit_path.target_to_current[target_j];
 
-
-
-    const bool first_node_inserted = current_i <= std::max(edit_path.source_graph->nodes(), edit_path.target_graph->nodes());
-    const bool second_node_inserted = current_j <= std::max(edit_path.source_graph->nodes(), edit_path.target_graph->nodes());
+    // C4-01: a target node is present in the current graph iff its current id is a valid node id there.
+    // Nodes not inserted yet still hold the mapping's sentinel (>= nodes()). Both checks are made before
+    // any insertion. (The old bound max(n1, n2) failed once the current graph grew beyond it.)
+    const INDEX current_nodes = edit_path.edit_path_graphs.back().nodes();
+    const bool first_node_inserted = current_i < current_nodes;
+    const bool second_node_inserted = current_j < current_nodes;
 
     if (!first_node_inserted) {
         const EditOperation first_node_insertion = {
@@ -632,7 +656,9 @@ inline void GEDEvaluation<T>::add_edge(EditPath<T> &edit_path, const EditOperati
     new_graph.SetName(name);
     std::vector<double> edge_features = edit_path.target_graph->GetEdgeData(EDGE(target_i, target_j));
     new_graph.AddEdge(current_i, current_j, edge_features, true);
-    new_graph.GetConnectivity();
+    if (edit_path.compute_connectivity) {
+        new_graph.GetConnectivity();
+    }
     edit_path.Update(std::move(new_graph), operation, current_operation);
 }
 
@@ -641,10 +667,14 @@ inline void GEDEvaluation<T>::add_node(EditPath<T> &edit_path, const EditOperati
     const T& last_graph = edit_path.edit_path_graphs.back();
     // new graph after inserting the node
     auto new_graph = last_graph;
-    if (new_graph.labelType != LABEL_TYPE::UNLABELED) {
-        new_graph.AddNodes(1, {edit_path.target_graph->label(operation.node)}, {{edit_path.target_graph->label(operation.node)}});
+    // C4-03: the inserted node gets the target node's features (not {label}). K6: it is labelled whenever
+    // either graph is labelled (label() is 0 on an unlabelled graph, as in GEDLIB), so the final graph
+    // carries the target's labels even if the current graph is UNLABELED (e.g. all source nodes deleted).
+    const std::vector<std::vector<double>> node_data{edit_path.target_graph->GetNodeData(operation.node)};
+    if (new_graph.labelType != LABEL_TYPE::UNLABELED || edit_path.target_graph->labelType != LABEL_TYPE::UNLABELED) {
+        new_graph.AddNodes(1, std::vector<Label>{edit_path.target_graph->label(operation.node)}, node_data);
     } else {
-        new_graph.AddNodes(1);
+        new_graph.AddNodes(1, std::vector<Label>{}, node_data);
     }
     const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
     new_graph.SetName(name);

@@ -587,14 +587,16 @@ inline std::ostream& operator<<(std::ostream& os, const EditOperation& operation
 
 template<typename T>
 struct EditPath {
-    double total_costs;
+    double total_costs = 0;
     std::unordered_set<EditOperation, EditOperationHash> edit_operations;
     std::vector<EditOperation> sequence_of_operations;
     std::vector<EditOperation> sequence_of_operations_current;
     std::vector<T> edit_path_graphs;
 
-    T* source_graph;
-    T* target_graph;
+    T* source_graph = nullptr;
+    T* target_graph = nullptr;
+    // compute (and cache) the connectivity of every step graph; set by get_edit_path from connected_only
+    bool compute_connectivity = false;
 
     // tmp variables
     std::vector<NodeId> source_to_current = std::vector<NodeId>();
@@ -611,6 +613,8 @@ struct EditPath {
     std::unordered_set<EditOperation, EditOperationHash> remaining_node_relabels;
 
     void Update(T graph, const EditOperation& operation, const EditOperation& operation_current);
+    // true while the operation (in source/target space) has not been applied yet
+    [[nodiscard]] bool IsRemaining(const EditOperation& operation) const;
 };
 
 // print Edit Path using the sequence of operations
@@ -647,6 +651,24 @@ void EditPath<T>::Update(T graph, const EditOperation& operation, const EditOper
             this->remaining_edge_relabels.erase(operation);
         }
     }
+}
+
+template<typename T>
+bool EditPath<T>::IsRemaining(const EditOperation& operation) const {
+    if (operation.operationObject == OperationObject::NODE) {
+        switch (operation.type) {
+            case EditType::DELETE: return remaining_node_deletions.contains(operation);
+            case EditType::INSERT: return remaining_node_insertions.contains(operation);
+            case EditType::RELABEL: return remaining_node_relabels.contains(operation);
+        }
+    } else if (operation.operationObject == OperationObject::EDGE) {
+        switch (operation.type) {
+            case EditType::DELETE: return remaining_edge_deletions.contains(operation);
+            case EditType::INSERT: return remaining_edge_insertions.contains(operation);
+            case EditType::RELABEL: return remaining_edge_relabels.contains(operation);
+        }
+    }
+    return false;
 }
 
 #endif //GED_STRUCTS_H
