@@ -348,8 +348,10 @@ inline std::pair<std::unordered_map<Label, Label>, std::unordered_map<Label, Lab
         uniqueLabels.insert(label);
     }
     for (auto label : uniqueLabels) {
-        labelMapping.insert(std::pair<Label, Label>(label, labelMapping.size()));
-        reverseLabelMapping.insert(std::pair<Label, Label>(labelMapping.size(), label));
+        // capture the index before inserting (the reverse map used to be shifted by one)
+        const Label id = static_cast<Label>(labelMapping.size());
+        labelMapping.emplace(label, id);
+        reverseLabelMapping.emplace(id, label);
     }
     return std::make_pair(labelMapping, reverseLabelMapping);
 }
