@@ -6,6 +6,7 @@
 #define GED_STRUCTS_H
 #include <cstdint>
 #include <iostream>
+#include <limits>
 #include <list>
 #include <random>
 #include <set>
@@ -17,6 +18,13 @@
 
 #include "typedefs.h"
 #include "GraphDataStructures/GraphBase.h"
+
+/* Node-map sentinels (P-43). GEDLIB marks an unmapped node with ged::GEDGraph::dummy_node(), which is
+ * SIZE_MAX - 1; any id >= the other graph's node count is treated as "not mapped". GED_INVALID_NODE marks a
+ * node that no longer exists in the current edit-path graph (source_to_current after a deletion).
+ */
+inline constexpr NodeId GED_DUMMY_NODE = std::numeric_limits<NodeId>::max() - 1;
+inline constexpr NodeId GED_INVALID_NODE = std::numeric_limits<NodeId>::max();
 
 
 enum class EditType {

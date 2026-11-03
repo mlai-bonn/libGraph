@@ -234,6 +234,40 @@ private:
     int _graph_count = 0;
 };
 
+namespace ged_detail {
+/* Connectivity computed from scratch. The cached GetConnectivity() can be stale after RemoveNode/AddNodes
+ * (C4-05, P-14 in the core) and crashes on 0-node graphs, so the connected_only filter does not use it.
+ */
+template<typename T>
+bool IsConnected(const T& graph) {
+    const INDEX n = graph.nodes();
+    if (n <= 1) {
+        return true;
+    }
+    std::vector<char> seen(n, 0);
+    std::vector<NodeId> stack{0};
+    seen[0] = 1;
+    INDEX reached = 1;
+    while (!stack.empty()) {
+        const NodeId u = stack.back();
+        stack.pop_back();
+        for (const NodeId v : graph.get_neighbors(u)) {
+            if (!seen[v]) {
+                seen[v] = 1;
+                ++reached;
+                stack.push_back(v);
+            }
+        }
+    }
+    return reached == n;
+}
+} // namespace ged_detail
+
+/* Creates the edit paths of all results and streams their graphs into <output><name>_edit_paths.bgf, plus the
+ * edit-path info files (WriteEditPathInfo). Results that are not valid (result.valid == false, e.g. time-limited
+ * F1/F2 runs or inconsistent mappings saved by ComputeGEDResults) are skipped (C4-09). With connected_only, only
+ * the connected graphs of each path are written; graph names carry the real step index.
+ */
 template<typename T>
 void CreateAllEditPaths(const std::vector<GEDEvaluation<T>> &results, const GraphData<T> &graph_data, const std::string &edit_path_output = "../Data/EditPaths/", int seed = 42, bool connected_only = false, std::vector<EditPathStrategy> strategies = {EditPathStrategy::Random}) {
     // check whether file already exists
@@ -242,62 +276,58 @@ void CreateAllEditPaths(const std::vector<GEDEvaluation<T>> &results, const Grap
         return;
     }
     BGFStreamingWriter<T> writer(edit_path_output, graph_data.GetName() + "_edit_paths", true);
-    // counter for number of computed paths
-   int counter = 0;
+    std::vector<GEDEvaluation<T>> used_results; // the results whose paths were written, in order
     std::vector<std::vector<EditOperation>> edit_operations;
     std::vector<std::vector<EditOperation>> edit_operations_current;
     // time variable
     std::chrono::steady_clock::time_point begin = std::chrono::steady_clock::now();
     int results_counter = 0;
+    int skipped = 0;
     for (const auto& result : results) {
-        std::cout << "Processing result " << results_counter + 1 << " of " << results.size() << std::endl;
-        std::cout << "Computing Path between graph " << result.graph_ids.first << " and graph " << result.graph_ids.second << std::endl;
+        ++results_counter;
+        if (!result.valid || !result.consistent_node_mapping()) {
+            ++skipped;
+            continue;
+        }
+        std::cout << "Processing result " << results_counter << " of " << results.size() << '\n';
+        std::cout << "Computing Path between graph " << result.graph_ids.first << " and graph " << result.graph_ids.second << '\n';
         // estimated time in minutes
         std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
         const double elapsed_seconds = std::chrono::duration_cast<std::chrono::seconds>(end - begin).count();
-        const double estimated_total_time = (elapsed_seconds / (counter + 1)) * results.size();
+        const double estimated_total_time = (elapsed_seconds / results_counter) * results.size();
         const double estimated_time_left = estimated_total_time - elapsed_seconds;
         std::cout << "Estimated time left: " << estimated_time_left / 60 << " minutes" << std::endl;
-        ++counter;
         auto edit_path = CreateEditPath<T>(result, seed, connected_only, strategies);
-        // add operations
-        edit_operations.push_back(edit_path.sequence_of_operations);
-        edit_operations_current.push_back(edit_path.sequence_of_operations_current);
-        // throw an error if the edit path length does not match the rounded distance (to the next int)
-        if (edit_path.edit_path_graphs.size() - 1 != std::round(result.distance)) {
-            throw std::runtime_error("Error: Edit path length does not match the distance for graphs " + std::to_string(result.graph_ids.first) + " and " + std::to_string(result.graph_ids.second)
-                + ". Edit path length: " + std::to_string(edit_path.edit_path_graphs.size() - 1) + ", Distance: " + std::to_string(result.distance));
-        }
-        // also throw an error if the path length does not match the number of edit operations
-        if (edit_path.edit_path_graphs.size() - 1 != edit_path.sequence_of_operations.size()) {
+        // K19: the path must realise exactly the operations derived from the mapping. This is independent of
+        // the cost model (the old check against round(distance) assumed unit costs and threw otherwise).
+        if (edit_path.sequence_of_operations.size() != edit_path.edit_operations.size()) {
             throw std::runtime_error("Error: Edit path length does not match the number of edit operations for graphs " + std::to_string(result.graph_ids.first) + " and " + std::to_string(result.graph_ids.second)
-                + ". Edit path length: " + std::to_string(edit_path.edit_path_graphs.size() - 1) + ", Number of edit operations: " + std::to_string(edit_path.sequence_of_operations.size()));
+                + ". Edit path length: " + std::to_string(edit_path.sequence_of_operations.size()) + ", Number of edit operations: " + std::to_string(edit_path.edit_operations.size()));
         }
-        int path_counter = 0;
-        for (auto& g : edit_path.edit_path_graphs) {
-            if (connected_only && !g.GetConnectivity()) {
+        if (edit_path.edit_path_graphs.size() - 1 != edit_path.sequence_of_operations.size()) {
+            throw std::runtime_error("Error: Edit path graphs do not match the sequence of operations for graphs " + std::to_string(result.graph_ids.first) + " and " + std::to_string(result.graph_ids.second)
+                + ". Edit path graphs: " + std::to_string(edit_path.edit_path_graphs.size()) + ", Number of operations: " + std::to_string(edit_path.sequence_of_operations.size()));
+        }
+        for (size_t step = 0; step < edit_path.edit_path_graphs.size(); ++step) {
+            auto& g = edit_path.edit_path_graphs[step];
+            if (connected_only && !ged_detail::IsConnected(g)) {
                 continue;
             }
-            g.SetName(graph_data.GetName() + "_" + std::to_string(result.graph_ids.first) + "_" + std::to_string(result.graph_ids.second) + "_" + std::to_string(path_counter));
+            // C4-06: the suffix is the step index in the path, also when connected_only skips graphs
+            g.SetName(graph_data.GetName() + "_" + std::to_string(result.graph_ids.first) + "_" + std::to_string(result.graph_ids.second) + "_" + std::to_string(step));
             writer.AddGraph(g);
-            ++path_counter;
         }
-        ++results_counter;
+        edit_operations.push_back(std::move(edit_path.sequence_of_operations));
+        edit_operations_current.push_back(std::move(edit_path.sequence_of_operations_current));
+        used_results.push_back(result);
     }
     writer.Finalize();
-    INDEX number_of_path_graphs = static_cast<INDEX>(writer.GraphCount());
-    std::cout << "Saved " << number_of_path_graphs << " edit path graphs to " << edit_path_output + graph_data.GetName() + "_edit_paths.bgf" << std::endl;
-    INDEX number_of_results = 0;
-    for (const auto& result : results) {
-        // round distance to next int
-        number_of_results += static_cast<INDEX>(std::round(result.distance));
+    const INDEX number_of_path_graphs = static_cast<INDEX>(writer.GraphCount());
+    std::cout << "Saved " << number_of_path_graphs << " edit path graphs to " << edit_path_output + graph_data.GetName() + "_edit_paths.bgf" << '\n';
+    if (skipped > 0) {
+        std::cout << "Skipped " << skipped << " invalid results" << '\n';
     }
-    INDEX number_of_operations = 0;
-    for (const auto& ops : edit_operations) {
-        number_of_operations += static_cast<INDEX>(ops.size());
-    }
-    WriteEditPathInfo(results, edit_operations, edit_operations_current, graph_data, edit_path_output + graph_data.GetName());
-
+    WriteEditPathInfo(used_results, edit_operations, edit_operations_current, graph_data, edit_path_output + graph_data.GetName());
 }
 
 
@@ -305,7 +335,7 @@ template <typename T>
 inline void GEDResultToBinary(const std::string &target_path, GEDEvaluation<T> &result) {
     // create output target_path if it does not exist
     if (!std::filesystem::exists(target_path)) {
-        std::filesystem::create_directory(target_path);
+        std::filesystem::create_directories(target_path);
     }
     const INDEX source_id = result.graph_ids.first;
     const INDEX target_id = result.graph_ids.second;
@@ -359,7 +389,7 @@ inline void GEDResultToBinary(const std::string &output_path, std::vector<GEDEva
     const std::string file_path = output_path + graph_data_name + "_ged_mapping.bin";
     // create output target_path if it does not exist
     if (!std::filesystem::exists(output_path)) {
-        std::filesystem::create_directory(output_path);
+        std::filesystem::create_directories(output_path);
     }
 
     // open binary file

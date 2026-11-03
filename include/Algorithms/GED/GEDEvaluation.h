@@ -20,6 +20,16 @@
 #include "typedefs.h"
 #include "GraphDataStructures/GraphBase.h"
 
+namespace ged_detail {
+/* The edge label as GEDLIB receives it (AddGraphToGEDEnvironment): the "label" edge feature cast to INDEX.
+ * Relabels are detected on these values, so that the edit path and GEDLIB's cost agree (C4-09).
+ */
+template<typename T>
+INDEX EdgeLabelID(const T& graph, const EDGE& edge) {
+    return static_cast<INDEX>(graph.GetEdgeData(edge, "label"));
+}
+} // namespace ged_detail
+
 template <typename T>
 struct GEDEvaluation {
     double distance = std::numeric_limits<double>::max();
@@ -33,6 +43,12 @@ struct GEDEvaluation {
     bool valid = false;
 
     void get_edit_operations(std::unordered_set<EditOperation, EditOperationHash>& edit_operations) const;
+    /* P-43: checks that node_mapping is a consistent partial bijection between the two graphs: the sizes match
+     * the node counts, and every mapped node (id below the other graph's node count) maps back to itself. Ids
+     * >= the other graph's node count mean "not mapped" (GEDLIB uses GED_DUMMY_NODE). On failure, reason (if
+     * given) describes the first problem. Does not change valid; see CheckNodeMapping and CheckResultValidity.
+     */
+    [[nodiscard]] bool consistent_node_mapping(std::string* reason = nullptr) const;
     void get_edit_path(EditPath<T>& edit_path, int seed = 42, bool connected_only = false, std::vector<EditPathStrategy> strategies = {EditPathStrategy::Random}) const;
 
     // edit path extension
@@ -45,8 +61,53 @@ struct GEDEvaluation {
 
 };
 
+/* P-43: the one validator for a GED result. Sets result.valid to the outcome (both ways) and returns it. */
+template<typename T>
+bool CheckNodeMapping(GEDEvaluation<T>& result, std::string* reason = nullptr);
+
+/* The indices of the results whose node mapping is not consistent (see consistent_node_mapping). */
 template<typename T>
 std::vector<int> CheckResultsValidity(const std::vector<GEDEvaluation<T>>& results);
+
+template <typename T>
+inline bool GEDEvaluation<T>::consistent_node_mapping(std::string* reason) const {
+    auto fail = [reason](const std::string& message) {
+        if (reason) *reason = message;
+        return false;
+    };
+    if (graphs.first == nullptr || graphs.second == nullptr) {
+        return fail("graphs are not set");
+    }
+    const Nodes& forward = node_mapping.first;
+    const Nodes& backward = node_mapping.second;
+    const INDEX n1 = graphs.first->nodes();
+    const INDEX n2 = graphs.second->nodes();
+    if (forward.size() != n1 || backward.size() != n2) {
+        return fail("mapping sizes " + std::to_string(forward.size()) + "/" + std::to_string(backward.size()) +
+                    " do not match the node counts " + std::to_string(n1) + "/" + std::to_string(n2));
+    }
+    for (NodeId i = 0; i < n1; ++i) {
+        const NodeId j = forward[i];
+        if (j < n2 && backward[j] != i) {
+            return fail("source node " + std::to_string(i) + " maps to " + std::to_string(j) + ", which maps back to " +
+                        std::to_string(backward[j]));
+        }
+    }
+    for (NodeId j = 0; j < n2; ++j) {
+        const NodeId i = backward[j];
+        if (i < n1 && forward[i] != j) {
+            return fail("target node " + std::to_string(j) + " maps to " + std::to_string(i) + ", which maps back to " +
+                        std::to_string(forward[i]));
+        }
+    }
+    return true;
+}
+
+template<typename T>
+inline bool CheckNodeMapping(GEDEvaluation<T>& result, std::string* reason) {
+    result.valid = result.consistent_node_mapping(reason);
+    return result.valid;
+}
 
 template <typename T>
 inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperation, EditOperationHash>& edit_operations) const {
@@ -67,7 +128,7 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
     // Find deleted nodes id is in SOURCE SPACE
     NodeId source_id = 0;
     for (auto target_id : mapping_first) {
-        if (target_id > mapping_second.size()) {
+        if (target_id >= mapping_second.size()) { // not mapped (GEDLIB: dummy_node())
             deleted_nodes.insert(source_id);
         }
         ++source_id;
@@ -76,7 +137,7 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
     // Find inserted nodes id is in TARGET SPACE
     NodeId target_id = 0;
     for (auto s_id : mapping_second) {
-        if (s_id > mapping_first.size()) {
+        if (s_id >= mapping_first.size()) { // not mapped (GEDLIB: dummy_node())
             inserted_nodes.insert(target_id);
         }
         ++target_id;
@@ -100,15 +161,15 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
     }
 
     // Find relabeled edges id is in SOURCE SPACE
-    for (auto source_i = 0; source_i < graphs.first->nodes(); ++source_i) {
+    for (NodeId source_i = 0; source_i < graphs.first->nodes(); ++source_i) {
         for (auto source_j : graphs.first->get_neighbors(source_i)) {
             if (source_i < source_j) {
                 NodeId target_i = mapping_first[source_i];
                 NodeId target_j = mapping_first[source_j];
                 if (target_i < mapping_second.size() && target_j < mapping_second.size()) {
                     if (graphs.first->IsEdge(source_i, source_j) && graphs.second->IsEdge(target_i, target_j)) {
-                        // check if labels are different
-                        if (graphs.first->GetEdgeData({source_i, source_j}, "label") != graphs.second->GetEdgeData({target_i, target_j}, "label")) {
+                        // check if labels are different, as GEDLIB sees them (C4-09: the same cast as the wrapper)
+                        if (ged_detail::EdgeLabelID(*graphs.first, {source_i, source_j}) != ged_detail::EdgeLabelID(*graphs.second, {target_i, target_j})) {
                             relabeled_edges.insert({source_i, source_j});
                         }
                     }
@@ -136,7 +197,7 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
         }
     }
     // Find inserted edges id is in TARGET SPACE
-    for (auto target_i = 0; target_i < graphs.second->nodes(); ++target_i) {
+    for (NodeId target_i = 0; target_i < graphs.second->nodes(); ++target_i) {
         for (auto target_j : graphs.second->get_neighbors(target_i)) {
             if (target_i < target_j) {
                 NodeId source_i = mapping_second[target_i];
@@ -212,6 +273,10 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
         std::string error;
         if (!ged_detail::NormalizeStrategies(strategies, error)) {
             throw std::invalid_argument("get_edit_path: invalid strategy list: " + error);
+        }
+        // C4-10: an inconsistent map gives operations that do not turn the source into the target
+        if (!consistent_node_mapping(&error)) {
+            throw std::invalid_argument("get_edit_path: inconsistent node mapping: " + error);
         }
     }
     // connected_only does not change the path itself: CreateAllEditPaths filters the disconnected graphs.
@@ -513,7 +578,7 @@ inline void GEDEvaluation<T>::remove_node(EditPath<T> &edit_path, const EditOper
             edit_path.target_to_current[j] -=1;
         }
     }
-    edit_path.source_to_current[source_node] = -1;
+    edit_path.source_to_current[source_node] = GED_INVALID_NODE;
 
     edit_path.Update(std::move(new_graph), operation, current_operation);
 }
@@ -658,19 +723,7 @@ template<typename T>
 inline std::vector<int> CheckResultsValidity(const std::vector<GEDEvaluation<T>>& results) {
     std::vector<int> invalids;
     for (size_t i = 0; i < results.size(); ++i) {
-        const auto& result = results[i];
-        const auto& fst = result.node_mapping.first;
-        const auto& snd = result.node_mapping.second;
-        const int fst_deleted_nodes = std::count_if(fst.begin(), fst.end(), [&](NodeId x){ return x > result.graphs.second->nodes(); });
-        const int snd_deleted_nodes = std::count_if(snd.begin(), snd.end(), [&](NodeId x){ return x > result.graphs.first->nodes(); });
-        auto first_set = std::set<std::decay_t<decltype(fst[0])>>{};
-        for (const auto& v : fst) first_set.insert(v);
-        auto second_set = std::set<std::decay_t<decltype(snd[0])>>{};
-        for (const auto& v : snd) second_set.insert(v);
-        bool has_duplicate = fst.size() - std::max(0, fst_deleted_nodes-1) != first_set.size() || snd.size() - std::max(0, snd_deleted_nodes-1) != second_set.size();
-        bool distance_not_integer = false;
-        //(std::abs(result.distance - std::round(result.distance)) > 1e-6);
-        if (has_duplicate || distance_not_integer) {
+        if (!results[i].consistent_node_mapping()) {
             invalids.push_back(static_cast<int>(i));
         }
     }

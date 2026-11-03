@@ -31,7 +31,11 @@ enum class LabelMode { Labeled, Unlabeled };
 UDataGraph RandomDataGraph(int n, std::mt19937& r, double p, int nl, int el, bool feat2, LabelMode mode) {
     UDataGraph g;
     g.set_edge_data_names({{"label", 0}});
-    g.set_node_data_names({{"label", 0}, {"f", 1}});
+    if (feat2) {
+        g.set_node_data_names({{"label", 0}, {"f", 1}});
+    } else {
+        g.set_node_data_names({{"label", 0}});
+    }
     if (mode == LabelMode::Labeled) {
         Labels labels;
         std::vector<std::vector<double>> data;
@@ -466,6 +470,95 @@ TEST(GEDEditPathOrder, GoldenOrderForSeed42) {
                         "NODE 2 RELABEL\n"
                         "NODE 0 RELABEL\n");
     EXPECT_EQ(CheckEditPath(path, path.edit_operations.size(), g2), "");
+}
+
+// ---------------------------------------------------------------- P-43: result validity
+
+namespace {
+GraphData<UDataGraph> SmallDataset() {
+    GraphData<UDataGraph> data;
+    data.SetName("TOY");
+    std::mt19937 r(7);
+    for (int i = 0; i < 3; ++i) {
+        UDataGraph g = RandomDataGraph(3 + i, r, 0.6, 2, 2, false, LabelMode::Labeled);
+        g.SetName("g" + std::to_string(i));
+        data.add(g);
+    }
+    return data;
+}
+
+GEDEvaluation<UDataGraph> Result(GraphData<UDataGraph>& data, INDEX i, INDEX j, std::pair<Nodes, Nodes> map,
+                                 double distance) {
+    GEDEvaluation<UDataGraph> ev;
+    ev.graphs = {&data.graphData[i], &data.graphData[j]};
+    ev.graph_ids = {i, j};
+    ev.node_mapping = std::move(map);
+    ev.distance = distance;
+    ev.graph_data_name = data.GetName();
+    ev.time = 0.5;
+    CheckNodeMapping(ev);
+    return ev;
+}
+} // namespace
+
+TEST(GEDResultValidity, InconsistentMapsAreRejected) {
+    auto data = SmallDataset(); // 3, 4 and 5 nodes
+    // consistent: 0->1, 1->0, 2 deleted; target 2 and 3 inserted
+    auto ok = Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 1);
+    EXPECT_TRUE(ok.valid);
+    ok.valid = false;
+    EXPECT_TRUE(CheckNodeMapping(ok));
+    EXPECT_TRUE(ok.valid); // set both ways
+
+    // forward and backward disagree (C4-10): 0->1 but 1->2
+    auto bad = Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 2, DUMMY, DUMMY}}, 1);
+    std::string reason;
+    EXPECT_FALSE(bad.consistent_node_mapping(&reason));
+    EXPECT_FALSE(reason.empty());
+    EXPECT_FALSE(bad.valid);
+    // two sources mapped to the same target (what the old duplicate heuristic looked for)
+    auto dup = Result(data, 0, 1, {Nodes{1, 1, DUMMY}, Nodes{DUMMY, 0, DUMMY, DUMMY}}, 1);
+    EXPECT_FALSE(dup.valid);
+    // wrong sizes
+    auto size = Result(data, 0, 1, {Nodes{1, 0}, Nodes{1, 0, DUMMY, DUMMY}}, 1);
+    EXPECT_FALSE(size.valid);
+    EXPECT_EQ(CheckResultsValidity(std::vector<GEDEvaluation<UDataGraph>>{ok, bad, dup, size}),
+              (std::vector<int>{1, 2, 3}));
+
+    EditPath<UDataGraph> path;
+    EXPECT_THROW(bad.get_edit_path(path), std::invalid_argument);
+    EXPECT_NO_THROW(ok.get_edit_path(path));
+}
+
+TEST(GEDResultValidity, CreateAllEditPathsSkipsInvalidAndAcceptsNonUnitCosts) {
+    auto data = SmallDataset();
+    const std::string out = libgraph_test::OutDir("ged_create_all");
+    std::vector<GEDEvaluation<UDataGraph>> results;
+    // distance 2.5 (a non-unit cost model) used to throw "Edit path length does not match the distance"
+    results.push_back(Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 2.5));
+    results.push_back(Result(data, 0, 2, {Nodes{1, 0, 2}, Nodes{1, 2, 2, DUMMY, DUMMY}}, 1)); // invalid
+    results.push_back(Result(data, 1, 2, {Nodes{0, 1, 2, 3}, Nodes{0, 1, 2, 3, DUMMY}}, 7.25));
+    ASSERT_TRUE(results[0].valid);
+    ASSERT_FALSE(results[1].valid);
+    ASSERT_TRUE(results[2].valid);
+    EXPECT_NO_THROW(CreateAllEditPaths(results, data, out, 3));
+
+    // the info file lists the two valid pairs only, one line per operation
+    std::vector<std::tuple<INDEX, INDEX, INDEX, EditOperation>> info;
+    std::string info_path = out + "TOY_edit_paths_data.bin";
+    ReadEditPathInfo(info_path, info);
+    size_t expected = 0;
+    for (const auto& r : {results[0], results[2]}) {
+        std::unordered_set<EditOperation, EditOperationHash> ops;
+        r.get_edit_operations(ops);
+        expected += ops.size();
+    }
+    EXPECT_EQ(info.size(), expected);
+    for (const auto& [source, step, target, op] : info) {
+        EXPECT_FALSE(source == 0 && target == 2) << "invalid result was used";
+    }
+    GraphData<UDataGraph> paths(GraphFormat::BGF, out + "TOY_edit_paths.bgf");
+    EXPECT_EQ(paths.size(), expected + 2); // ops + 1 graphs per path
 }
 
 // ---------------------------------------------------------------- P-27: hash
