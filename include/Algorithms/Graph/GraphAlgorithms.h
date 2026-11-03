@@ -108,8 +108,6 @@ public:
      */
     static void GetBiconnectedComponents(const GraphStruct &graph, std::vector<GraphStruct> &components);
 
-    static void GetBiconnectedOuterplanarFaces(const GraphStruct &component, OuterplanarComponent &outerplanarComponent);
-
     static void GetBiconnectedOuterplanarFaceNum(GraphStruct &component, int &face_num);
 
     static void CheckingOuterpanarity(const GraphStruct &graph, const GraphStruct &outerplanarSubgraph,
@@ -139,83 +137,6 @@ inline void GraphAlgorithms::GetBiconnectedComponents(const GraphStruct &graph, 
     components.clear();
     for (const auto& component : component_nodes){
             components.emplace_back(GraphFunctions::SubGraph(graph, component));
-    }
-}
-
-inline void GraphAlgorithms::GetBiconnectedOuterplanarFaces(const GraphStruct &component, OuterplanarComponent &outerplanarComponent) {
-    std::vector<std::vector<NodeId>> neighbors = std::vector<std::vector<NodeId>>(component.nodes());
-    std::vector<GraphStruct> currentFace;
-    int face_num = 0;
-    Nodes degree2Nodes;
-    std::vector<int> degrees = std::vector<int>(component.nodes(), 0);
-    //Preprocessing on get_node degrees
-    for (NodeId id = 0; id < component.nodes(); ++id) {
-        INDEX degree = component.degree(id);
-        if (degree == 2) {
-            degree2Nodes.emplace_back(id);
-        }
-        neighbors[id] = {component.neighbor(id, 0), component.neighbor(id, 1)};
-        degrees[id] = degree;
-    }
-    outerplanarComponent.faces.emplace_back();
-    currentFace.emplace_back(outerplanarComponent.faces.back());
-    while (!degree2Nodes.empty() && component.edges() > 2){
-        NodeId currentNodeId = degree2Nodes.back();
-        degree2Nodes.pop_back();
-        if (degrees[currentNodeId] > 0) {
-            degrees[currentNodeId] = 0;
-            NodeId n1 = neighbors[currentNodeId][0];
-            NodeId n2 = neighbors[currentNodeId][1];
-
-            int near_degree = degrees[n1];
-            int next_degree = degrees[n2];
-            if (component.IsEdge(n1, n2)) {
-                NodeId newNode1 = currentFace.back().AddNode();
-                NodeId newNode2 = currentFace.back().AddNode();
-                currentFace.back().AddEdge(newNode1, newNode2, false);
-                ++face_num;
-                currentFace.pop_back();
-                //Update degreeTwo nodes
-                --degrees[n1];
-                --degrees[n2];
-            } else {
-                NodeId newCurrent = currentFace.back().AddNode();
-                NodeId newNode1 = currentFace.back().AddNode();
-                NodeId newNode2 = currentFace.back().AddNode();
-
-                currentFace.back().AddEdge(newCurrent, newNode1, false);
-                currentFace.back().AddEdge(newCurrent, newNode2, false);
-            }
-            if (degrees[n1] == 2 || degrees[n2] == 2) {
-                if (degrees[n1] == 2) {
-                    degree2Nodes.emplace_back(n1);
-                    for (int i = 0; i < component.degree(n1); ++i) {
-                        NodeId neighbor = component.neighbor(n1, i);
-                        if (i > 0) {
-                            neighbors[n1].emplace_back(neighbor);
-                        }
-                        if (neighbors[n1].size() == 2) {
-                            break;
-                        }
-                    }
-                } else {
-                    degree2Nodes.emplace_back(n2);
-                    for (int i = 0; i < component.degree(n2); ++i) {
-                        NodeId neighbor = component.neighbor(n2, i);
-                        if (i > 0) {
-                            neighbors[n2].emplace_back(neighbor);
-                        }
-                        if (neighbors[n2].size() == 2) {
-                            break;
-                        }
-                    }
-                }
-            }
-            else {
-                outerplanarComponent.faces.emplace_back();
-                currentFace.emplace_back(outerplanarComponent.faces.back());
-            }
-        }
     }
 }
 

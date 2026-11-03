@@ -9,6 +9,7 @@
 #include <filesystem>
 #include <limits>
 #include <random>
+#include <regex>
 #include <string>
 #include <vector>
 #include "GraphDataStructures/GraphBase.h"
@@ -21,12 +22,17 @@
 class OuterplanarSubgraph {
 public:
     explicit OuterplanarSubgraph(const GraphStruct & graph) : _graph(graph) {};
-
-    //copying
-    //OuterplanarSubgraph(const OuterplanarSubgraph& other){};
+    OuterplanarSubgraph(const OuterplanarSubgraph&) = default;
+    virtual ~OuterplanarSubgraph() = default;
 
     virtual void generate(GraphStruct& subgraph, int seed, bool print) = 0;
 
+    /**
+     * @brief Generates num_subgraphs subgraphs.
+     * @param out_path if empty, the subgraphs are returned in subgraphs; otherwise they are saved as
+     * out_path/subgraph_<i>.bgfs (the directory is created if needed). Earlier subgraph_<i>.bgfs files in out_path are
+     * deleted first; no other file is touched.
+     */
     void subgraphs(int num_subgraphs, std::vector<GraphStruct>& subgraphs, int seed, const std::string& out_path = ""){
         std::mt19937_64 generator(seed);
         std::uniform_int_distribution<int> distribution(0, std::numeric_limits<int>::max());
@@ -39,9 +45,11 @@ public:
             }
         }
         else{
-            // delete all files in the directory that end with .bgfs
+            // delete the subgraphs of an earlier run (subgraph_<i>.bgfs), but no other file
+            std::filesystem::create_directories(out_path);
+            const std::regex own_file("subgraph_[0-9]+\\.bgfs");
             for (const auto & entry : std::filesystem::directory_iterator(out_path)){
-                if (entry.path().extension() == ".bgfs"){
+                if (entry.is_regular_file() && std::regex_match(entry.path().filename().string(), own_file)){
                     std::filesystem::remove(entry.path());
                 }
             }
@@ -79,6 +87,12 @@ protected:
 
 
 
+/**
+ * @brief Statistics of outerplanar graphs: one entry per analysed graph in every vector.
+ * @details ComponentSizes / ComponentFaces hold the node and inner-face counts of the biconnected components with
+ * more than two nodes; ComponentNumber, BiggestComponent and FaceNumbers their number, the biggest size and the
+ * largest face count (0 for a forest). getStatistics appends one graph, += appends another statistics object.
+ */
 struct OuterplanarGraphStatistics{
     OuterplanarGraphStatistics() = default;
     explicit OuterplanarGraphStatistics(const GraphStruct& outerplanarGraph);
@@ -89,6 +103,7 @@ struct OuterplanarGraphStatistics{
     std::vector<double> FaceNumbers;
     void operator +=(const OuterplanarGraphStatistics& other){
         ComponentSizes.insert(ComponentSizes.end(), other.ComponentSizes.begin(),  other.ComponentSizes.end());
+        ComponentFaces.insert(ComponentFaces.end(), other.ComponentFaces.begin(),  other.ComponentFaces.end());
         ComponentNumber.insert(ComponentNumber.end(), other.ComponentNumber.begin(),  other.ComponentNumber.end());
         BiggestComponent.insert(BiggestComponent.end(), other.BiggestComponent.begin(),  other.BiggestComponent.end());
         FaceNumbers.insert(FaceNumbers.end(), other.FaceNumbers.begin(), other.FaceNumbers.end());
@@ -100,20 +115,21 @@ struct OuterplanarGraphStatistics{
 inline void OuterplanarGraphStatistics::getStatistics(const GraphStruct &outerplanarGraph) {
     std::vector<GraphStruct> components;
     GraphAlgorithms::GetBiconnectedComponents(outerplanarGraph, components);
-    this->ComponentSizes.clear();
-    this->ComponentFaces.clear();
-    this->ComponentSizes.emplace_back(0);
-    this->ComponentFaces.emplace_back(0);
+    this->ComponentSizes.emplace_back();
+    this->ComponentFaces.emplace_back();
+    std::vector<int>& sizes = this->ComponentSizes.back();
+    std::vector<int>& faces = this->ComponentFaces.back();
     for (auto& component : components) {
         if (component.nodes() > 2) {
-            this->ComponentSizes.back().emplace_back(component.nodes());
-            this->ComponentFaces.back().emplace_back(0.0);
-            GraphAlgorithms::GetBiconnectedOuterplanarFaceNum(component, this->ComponentFaces.back().back());
+            sizes.emplace_back(static_cast<int>(component.nodes()));
+            faces.emplace_back(0);
+            GraphAlgorithms::GetBiconnectedOuterplanarFaceNum(component, faces.back());
         }
     }
-    this->ComponentNumber.emplace_back(static_cast<int>(this->ComponentSizes.back().size()));
-    this->BiggestComponent.emplace_back(*std::max_element(this->ComponentSizes.back().begin(), this->ComponentSizes.back().end()));
-    this->FaceNumbers.emplace_back(*std::max_element(this->ComponentFaces.back().begin(), this->ComponentFaces.back().end()));
+    // a forest has no component with more than two nodes: report 0 instead of dereferencing end()
+    this->ComponentNumber.emplace_back(static_cast<double>(sizes.size()));
+    this->BiggestComponent.emplace_back(sizes.empty() ? 0 : *std::max_element(sizes.begin(), sizes.end()));
+    this->FaceNumbers.emplace_back(faces.empty() ? 0 : *std::max_element(faces.begin(), faces.end()));
 }
 
 inline OuterplanarGraphStatistics::OuterplanarGraphStatistics(const GraphStruct& outerplanarGraph) {

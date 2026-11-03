@@ -159,21 +159,40 @@ inline OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const GraphStruct & graph)
 inline void OuterplanarSubgraphDFS::generate(GraphStruct& graphStruct, int seed, bool p) {
     graphStruct.Reset(_graph.nodes());
     graphStruct.SetType(GraphType::OUTERPLANAR);
+    if (_graph.nodes() == 0) {
+        return;
+    }
     std::mt19937_64 _gen(seed);
     this->print = p;
     this->reset();
-    dfs_root_node = std::uniform_int_distribution<INDEX>(0, this->_graph.nodes() - 1)(_gen);
-    dfs_stack.emplace_back(dfs_root_node);
-    NodeStruct* path_root = &this->graphNodes[dfs_root_node];
-    path_root->last_spanned_root = path_root;
-    path_root->dfs_parent = path_root;
-    path_root->dfs_depth = 0;
+    auto start_component = [&](NodeId root) {
+        // a new DFS tree: nothing of the previous component is reachable from here
+        reachableNodes.clear();
+        dfs_root_node = root;
+        dfs_stack.emplace_back(dfs_root_node);
+        NodeStruct* path_root = &this->graphNodes[dfs_root_node];
+        path_root->last_spanned_root = path_root;
+        path_root->dfs_parent = path_root;
+        path_root->dfs_depth = 0;
+    };
+    start_component(std::uniform_int_distribution<INDEX>(0, this->_graph.nodes() - 1)(_gen));
 
     if (p) {
         std::cout << std::endl;
     }
-    while (!this->dfs_stack.empty()) {
-        get_next_node(graphStruct, _gen);
+    // the random root's component first, then every other component from its smallest node
+    NodeId next_root = 0;
+    while (true) {
+        while (!this->dfs_stack.empty()) {
+            get_next_node(graphStruct, _gen);
+        }
+        while (next_root < _graph.nodes() && this->graphNodes[next_root].visited) {
+            ++next_root;
+        }
+        if (next_root == _graph.nodes()) {
+            break;
+        }
+        start_component(next_root);
     }
     if (p) {
         std::cout << std::endl;
@@ -399,17 +418,15 @@ inline void OuterplanarSubgraphDFS::UpdateNodeParameters(NodeStruct &currentNode
 
 inline void OuterplanarSubgraphDFS::AddGraphEdges(GraphStruct& subgraph, const std::vector<DirectedEdgeStruct> &edges, Side side) {
     for (auto &edge: edges) {
-        NodeStruct src = this->graphNodes[edge.src];
-        NodeStruct dst = this->graphNodes[edge.dst];
         if (print){
             if (side == Side::LEFT) {
-                std::cout << " " << src.node_id << "--L" << dst.node_id << " ";
+                std::cout << " " << edge.src << "--L" << edge.dst << " ";
             }
             else{
-                std::cout << " " << src.node_id << "--R" << dst.node_id << " ";
+                std::cout << " " << edge.src << "--R" << edge.dst << " ";
             }
         }
-        subgraph.AddEdge(src.node_id, dst.node_id);
+        subgraph.AddEdge(edge.src, edge.dst);
     }
 }
 

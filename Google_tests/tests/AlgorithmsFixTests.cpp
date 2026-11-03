@@ -6,6 +6,8 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
+#include <type_traits>
 #include <numeric>
 #include <random>
 #include <set>
@@ -508,4 +510,119 @@ TEST(P32Outerplanarity, MaximalityMatchesTheWholeGraphRecheck) {
     GraphStruct a("a", (INDEX) 3), b("b", (INDEX) 4);
     std::vector<NodePair> missing;
     EXPECT_THROW(GraphAlgorithms::IsMaximalOuterplanarSubgraph(a, b, missing), std::invalid_argument);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// P-40: outerplanar statistics and the DFS outerplanar subgraph
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(P40Statistics, TreesForestsAndEmptyGraphs) {
+    for (GraphStruct g: {SimplePatterns::Path(2), SimplePatterns::StarGraph(6), GraphStruct("isolated", (INDEX) 4),
+                         GraphStruct()}) {
+        OuterplanarGraphStatistics stats(g);
+        ASSERT_EQ(stats.ComponentNumber.size(), 1u);
+        EXPECT_EQ(stats.ComponentNumber[0], 0.0);
+        EXPECT_EQ(stats.BiggestComponent[0], 0.0);
+        EXPECT_EQ(stats.FaceNumbers[0], 0.0);
+        std::vector<std::string> headers, values;
+        stats.evaluate(headers, values);
+        EXPECT_EQ(headers.size(), values.size());
+    }
+}
+
+TEST(P40Statistics, AccumulatesConsistently) {
+    // triangle + square sharing node 2, plus a pendant edge
+    GraphStruct g = FromEdges(7, {{0, 1}, {1, 2}, {2, 0}, {2, 3}, {3, 4}, {4, 5}, {5, 2}, {5, 6}});
+    OuterplanarGraphStatistics stats(g);
+    EXPECT_EQ(stats.ComponentNumber[0], 2.0);
+    EXPECT_EQ(stats.BiggestComponent[0], 4.0);
+    EXPECT_EQ(stats.FaceNumbers[0], 1.0);
+    stats.getStatistics(SimplePatterns::Path(3));
+    // every vector has one entry per graph
+    EXPECT_EQ(stats.ComponentSizes.size(), 2u);
+    EXPECT_EQ(stats.ComponentFaces.size(), 2u);
+    EXPECT_EQ(stats.ComponentNumber.size(), 2u);
+    OuterplanarGraphStatistics other(SimplePatterns::Circle(5));
+    stats += other;
+    EXPECT_EQ(stats.ComponentSizes.size(), 3u);
+    EXPECT_EQ(stats.ComponentFaces.size(), 3u) << "+= used to drop ComponentFaces";
+    EXPECT_EQ(stats.FaceNumbers.size(), 3u);
+}
+
+TEST(P40DfsSubgraph, CoversEveryComponent) {
+    // three components: K4, a 5-cycle with a chord, and a path
+    GraphStruct g = FromEdges(14, {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3},
+                                   {4, 5}, {5, 6}, {6, 7}, {7, 8}, {8, 4}, {4, 6},
+                                   {9, 10}, {10, 11}, {11, 12}, {12, 13}});
+    OuterplanarSubgraphDFS dfs(g);
+    for (int seed = 0; seed < 20; ++seed) {
+        GraphStruct sub;
+        dfs.generate(sub, seed, false);
+        EXPECT_TRUE(IsSpanningSubgraph(g, sub));
+        EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(sub));
+        // a spanning forest at least: 14 nodes, 3 components
+        EXPECT_GE(sub.edges(), 11u) << "seed " << seed;
+        // the cycle with chord and the path are outerplanar, so they are kept completely
+        EXPECT_TRUE(sub.IsEdge(4, 6) && sub.IsEdge(8, 4) && sub.IsEdge(12, 13)) << "seed " << seed;
+        std::vector<NodePair> missing;
+        EXPECT_TRUE(GraphAlgorithms::IsMaximalOuterplanarSubgraph(g, sub, missing)) << "seed " << seed;
+    }
+}
+
+TEST(P40DfsSubgraph, RandomGraphsGiveOuterplanarSubgraphs) {
+    std::mt19937_64 gen(23);
+    for (int trial = 0; trial < 200; ++trial) {
+        const INDEX n = std::uniform_int_distribution<INDEX>(1, 25)(gen);
+        GraphStruct g = RandomGraph(n, std::uniform_int_distribution<INDEX>(0, 3 * n)(gen), gen);
+        OuterplanarSubgraphDFS dfs(g);
+        GraphStruct sub;
+        dfs.generate(sub, trial, false);
+        ASSERT_TRUE(IsSpanningSubgraph(g, sub)) << "trial " << trial;
+        EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(sub)) << "trial " << trial;
+        std::vector<bool> visited;
+        std::vector<std::vector<NodeId>> cc;
+        GraphAlgorithms::GetConnectedComponents(g, cc, visited);
+        EXPECT_GE(sub.edges(), n - cc.size()) << "trial " << trial;
+    }
+}
+
+TEST(P40DfsSubgraph, EmptyGraph) {
+    GraphStruct empty;
+    OuterplanarSubgraphDFS dfs(empty);
+    GraphStruct sub("x", (INDEX) 3);
+    dfs.generate(sub, 0, false);
+    EXPECT_EQ(sub.nodes(), 0u);
+    std::vector<GraphStruct> subgraphs;
+    dfs.subgraphs(2, subgraphs, 0);
+    EXPECT_EQ(subgraphs.size(), 2u);
+}
+
+TEST(P40DfsSubgraph, SubgraphsLeaveForeignFilesAlone) {
+    const std::string out = libgraph_test::OutDir("P40Subgraphs") + "/data";
+    std::filesystem::create_directories(out);
+    GraphStruct foreign = SimplePatterns::Path(3);
+    foreign.Save({.graphPath = out + "/", .Name = "my_dataset", .Format = GraphFormat::BGFS});
+    foreign.Save({.graphPath = out + "/", .Name = "subgraph_7", .Format = GraphFormat::BGFS});
+    foreign.Save({.graphPath = out + "/", .Name = "subgraph_x", .Format = GraphFormat::BGFS});
+    GraphStruct g = SimplePatterns::ErdosRenyi(20, 40, 1, true);
+    OuterplanarSubgraphDFS dfs(g);
+    std::vector<GraphStruct> unused;
+    dfs.subgraphs(2, unused, 0, out + "/");
+    EXPECT_TRUE(std::filesystem::exists(out + "/my_dataset.bgfs"));
+    EXPECT_TRUE(std::filesystem::exists(out + "/subgraph_x.bgfs"));
+    EXPECT_FALSE(std::filesystem::exists(out + "/subgraph_7.bgfs")) << "an earlier run's output is replaced";
+    EXPECT_TRUE(std::filesystem::exists(out + "/subgraph_0.bgfs"));
+    EXPECT_TRUE(std::filesystem::exists(out + "/subgraph_1.bgfs"));
+    // a directory that does not exist yet is created
+    dfs.subgraphs(1, unused, 0, out + "/new/");
+    EXPECT_TRUE(std::filesystem::exists(out + "/new/subgraph_0.bgfs"));
+}
+
+TEST(P40DfsSubgraph, DeleteThroughBasePointer) {
+    static_assert(std::has_virtual_destructor_v<OuterplanarSubgraph>);
+    GraphStruct g = SimplePatterns::Circle(5);
+    std::unique_ptr<OuterplanarSubgraph> generator = std::make_unique<OuterplanarSubgraphDFS>(g);
+    GraphStruct sub;
+    generator->generate(sub, 0, false);
+    EXPECT_EQ(sub.edges(), 5u);
 }
