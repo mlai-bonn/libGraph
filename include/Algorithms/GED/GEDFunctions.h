@@ -27,27 +27,10 @@
 template<typename T>
 inline EditPath<T> CreateEditPath(const GEDEvaluation<T>& result, int seed = 42, bool connected_only=false, std::vector<EditPathStrategy> strategies={EditPathStrategy::Random})
 {
-    std::cout << "Time: " << result.time << " seconds" << std::endl;
-    // print node mapping
-    //std::cout << "Node Mapping First: " << std::endl;
-    //for (const auto& x : result.node_mapping.first) {
-    //    std::cout << x << " ";
-    //}
-    //std::cout << std::endl;
-    //std::cout << "Node Mapping Second: " << std::endl;
-    //for (const auto& x : result.node_mapping.second) {
-    //    std::cout << x << " ";
-    //}
-    //std::cout << std::endl;
-
+    std::cout << "Time: " << result.time << " seconds" << '\n';
     EditPath<T> edit_path;
-    result.get_edit_path(edit_path, seed, connected_only, strategies);
-    // print edit path length
-    std::cout << "Edit Path Length: " << edit_path.edit_path_graphs.size() - 1 << std::endl;
-    // print all the graphs
-    //for (const auto& g : edit_path_graphs.graphData) {
-    //    std::cout << g << std::endl;
-    //}
+    result.get_edit_path(edit_path, seed, connected_only, std::move(strategies));
+    std::cout << "Edit Path Length: " << edit_path.edit_path_graphs.size() - 1 << '\n';
     edit_path.edit_path_graphs.back().SetName(edit_path.target_graph->GetName());
     return edit_path;
 }

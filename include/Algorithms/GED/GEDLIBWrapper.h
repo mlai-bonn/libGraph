@@ -112,21 +112,18 @@ void InitializeGEDEnvironment(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::Label
 
 template<typename T>
 GEDEvaluation<T> ComputeGEDResult(const ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID>& env, const GraphData<T>& graphs, const int source_graph_id, const int target_graph_id){
-    ged::NodeMap node_map = env.get_node_map(source_graph_id, target_graph_id);
-    std::pair<Nodes, Nodes> mapping;
-    for (const auto x : node_map.get_forward_map()) {
-        mapping.first.push_back(x);
-    }
-    for (const auto x : node_map.get_backward_map()) {
-        mapping.second.push_back(x);
-    }
+    // get_node_map (and get_forward_map/get_backward_map) return by value: call each once (C4-16)
+    const ged::NodeMap node_map = env.get_node_map(source_graph_id, target_graph_id);
+    const std::vector<ged::GEDGraph::NodeID> forward = node_map.get_forward_map();
+    const std::vector<ged::GEDGraph::NodeID> backward = node_map.get_backward_map();
+    std::pair<Nodes, Nodes> mapping{Nodes(forward.begin(), forward.end()), Nodes(backward.begin(), backward.end())};
     T* gp = const_cast<T*>(&graphs.graphData[source_graph_id]);
     T* gq = const_cast<T*>(&graphs.graphData[target_graph_id]);
 
     ged::GEDGraph::GraphID i = source_graph_id;
     ged::GEDGraph::GraphID j = target_graph_id;
     GEDEvaluation<T> result = {
-        env.get_node_map(i,j).induced_cost(),
+        node_map.induced_cost(),
         env.get_lower_bound(i,j),
         env.get_upper_bound(i,j),
         std::pair<T*, T*>{gp, gq},

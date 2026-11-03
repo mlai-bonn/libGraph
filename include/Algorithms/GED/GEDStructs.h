@@ -394,8 +394,8 @@ inline std::ostream& operator<<(std::ostream& os, const OperationObject& operati
 
 
 struct EditOperation {
-    OperationObject operationObject;
-    EditType type;
+    OperationObject operationObject = OperationObject::NODE;
+    EditType type = EditType::INSERT;
     NodeId node = -1;
     EDGE edge = {-1, -1};
 
@@ -466,13 +466,13 @@ inline std::ostream& operator<<(std::ostream& os, const EditOperation& operation
     }
     switch (operation.type) {
         case EditType::INSERT:
-            os << " INSERT" << std::endl;
+            os << " INSERT" << '\n';
             break;
         case EditType::DELETE:
-            os << " DELETE" << std::endl;
+            os << " DELETE" << '\n';
             break;
         case EditType::RELABEL:
-            os << " RELABEL" << std::endl;
+            os << " RELABEL" << '\n';
             break;
     }
     return os;
@@ -505,7 +505,13 @@ struct EditPath {
     std::unordered_set<EditOperation, EditOperationHash> remaining_edge_relabels;
     std::unordered_set<EditOperation, EditOperationHash> remaining_node_relabels;
 
+    // appends graph as the next step and records the operation (kept for callers; get_edit_path uses
+    // PushStep + Record, which copy the last graph once per step instead of three times, C4-13)
     void Update(T graph, const EditOperation& operation, const EditOperation& operation_current);
+    // appends a copy of the last graph, named <source>_step_<k>_<target>, and returns it for in-place changes
+    T& PushStep();
+    // records an applied operation (in source/target ids and in current ids) and marks it as done
+    void Record(const EditOperation& operation, const EditOperation& operation_current);
     // true while the operation (in source/target space) has not been applied yet
     [[nodiscard]] bool IsRemaining(const EditOperation& operation) const;
 };
@@ -524,6 +530,21 @@ inline std::ostream& operator<<(std::ostream& os, const EditPath<T>& edit_path) 
 template<typename T>
 void EditPath<T>::Update(T graph, const EditOperation& operation, const EditOperation& operation_current) {
     this->edit_path_graphs.emplace_back(std::move(graph));
+    Record(operation, operation_current);
+}
+
+template<typename T>
+T& EditPath<T>::PushStep() {
+    const std::string name = source_graph->GetName() + "_step_" + std::to_string(edit_path_graphs.size()) + "_" + target_graph->GetName();
+    // push_back of an element of the same vector is well defined (also when it reallocates)
+    edit_path_graphs.push_back(edit_path_graphs.back());
+    T& graph = edit_path_graphs.back();
+    graph.SetName(name);
+    return graph;
+}
+
+template<typename T>
+void EditPath<T>::Record(const EditOperation& operation, const EditOperation& operation_current) {
     this->sequence_of_operations.push_back(operation);
     this->sequence_of_operations_current.push_back(operation_current);
     // remaining_operations is not searched here (C4-16: O(L) per step); get_edit_path skips applied operations

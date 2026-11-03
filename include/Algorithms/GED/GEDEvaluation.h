@@ -33,7 +33,7 @@ INDEX EdgeLabelID(const T& graph, const EDGE& edge) {
 template <typename T>
 struct GEDEvaluation {
     double distance = std::numeric_limits<double>::max();
-    double lower_bound = std::numeric_limits<double>::min();
+    double lower_bound = std::numeric_limits<double>::lowest(); // min() is the smallest positive double (C4-18)
     double upper_bound = std::numeric_limits<double>::max();
     std::pair<T*, T*> graphs = {nullptr, nullptr};
     std::pair<INDEX, INDEX> graph_ids = {std::numeric_limits<INDEX>::max(), std::numeric_limits<INDEX>::max()};
@@ -167,7 +167,7 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
                 NodeId target_i = mapping_first[source_i];
                 NodeId target_j = mapping_first[source_j];
                 if (target_i < mapping_second.size() && target_j < mapping_second.size()) {
-                    if (graphs.first->IsEdge(source_i, source_j) && graphs.second->IsEdge(target_i, target_j)) {
+                    if (graphs.second->IsEdge(target_i, target_j)) { // (source_i, source_j) is an edge
                         // check if labels are different, as GEDLIB sees them (C4-09: the same cast as the wrapper)
                         if (ged_detail::EdgeLabelID(*graphs.first, {source_i, source_j}) != ged_detail::EdgeLabelID(*graphs.second, {target_i, target_j})) {
                             relabeled_edges.insert({source_i, source_j});
@@ -298,6 +298,9 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
     }
 
     edit_path.edit_path_graphs.clear();
+    // every operation adds exactly one graph: no reallocation (each one copies all graphs while T has no
+    // noexcept move constructor, C4-13)
+    edit_path.edit_path_graphs.reserve(edit_path.edit_operations.size() + 1);
     edit_path.edit_path_graphs.push_back(*edit_path.source_graph);
     edit_path.source_to_current = std::vector<NodeId>(edit_path.source_graph->nodes(), 0);
     std::iota(std::begin(edit_path.source_to_current), std::end(edit_path.source_to_current), 0);
@@ -472,44 +475,30 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
     const NodeId current_j = edit_path.source_to_current[source_j];
     EditOperation current_operation = operation;
     current_operation.edge = {current_i, current_j};
-    // if an edge deletion creates an isolated node, delete the node as well
-    // new graph after deleting the edge
-    T new_graph = edit_path.edit_path_graphs.back();
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
+    // new graph after deleting the edge: one copy of the last graph, changed in place (C4-13)
+    T& new_graph = edit_path.PushStep();
     new_graph.RemoveEdge(current_i, current_j);
     if (edit_path.compute_connectivity) {
         new_graph.GetConnectivity();
     }
+    edit_path.Record(operation, current_operation);
 
-    edit_path.Update(std::move(new_graph), operation, current_operation);
-
+    // if an edge deletion creates an isolated node, delete the node next
     if (remove_isolated_nodes) {
-        // new_graph was moved into the path: read the stored copy (K1, no use-after-move)
+        // K1: read the graph stored in the path (it used to read a moved-from local)
         const T& updated_graph = edit_path.edit_path_graphs.back();
-        // check if node1 is isolated
-        if (updated_graph.degree(current_i) == 0) {
-            EditOperation isolated_node_deletion = {
+        for (const auto& [source, current] : {std::pair{source_i, current_i}, std::pair{source_j, current_j}}) {
+            if (updated_graph.degree(current) != 0) {
+                continue;
+            }
+            const EditOperation isolated_node_deletion = {
                 .operationObject = OperationObject::NODE,
                 .type = EditType::DELETE,
-                .node = source_i,
+                .node = source,
             };
             if (edit_path.remaining_node_deletions.contains(isolated_node_deletion)) {
                 // move it to the front; its old position is skipped once it is applied (no O(L) list::remove)
                 edit_path.remaining_operations.push_front(isolated_node_deletion);
-            }
-        }
-        // check if node2 is isolated
-        if (updated_graph.degree(current_j) == 0) {
-            EditOperation isolated_node_deletion = {
-                .operationObject = OperationObject::NODE,
-                .type = EditType::DELETE,
-                .node = source_j,
-            };
-            if (edit_path.remaining_node_deletions.contains(isolated_node_deletion)) {
-                // move it to the front (see above)
-                edit_path.remaining_operations.push_front(isolated_node_deletion);
-                return;
             }
         }
     }
@@ -518,56 +507,44 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
 template <typename T>
 inline void GEDEvaluation<T>::remove_node(EditPath<T> &edit_path, const EditOperation &operation, bool remove_isolated_nodes) const {
     const NodeId source_node = operation.node;
-    NodeId current_node = edit_path.source_to_current[source_node];
-
-    const EditOperation current_operation = {
-        .operationObject = OperationObject::NODE,
-        .type = EditType::DELETE,
-        .node = current_node,
-    };
     // check whether node has degree 0 o.w. delete all incident edges first
-    T& last_graph = edit_path.edit_path_graphs.back();
-    if (last_graph.degree(current_node) != 0) {
+    if (edit_path.edit_path_graphs.back().degree(edit_path.source_to_current[source_node]) != 0) {
         for (const auto neighbor : edit_path.source_graph->get_neighbors(source_node)) {
-            //update last_graph and current node
-            T& last_path_graph = edit_path.edit_path_graphs.back();
-            current_node = edit_path.source_to_current[source_node];
-            // check wheter last graph still has the edge
-            if (!last_path_graph.IsEdge(current_node, edit_path.source_to_current[neighbor])) {
+            const NodeId current_node = edit_path.source_to_current[source_node];
+            const NodeId current_neighbor = edit_path.source_to_current[neighbor];
+            // check whether the last graph still has the edge (the neighbor may be deleted already)
+            if (current_neighbor >= edit_path.edit_path_graphs.back().nodes() ||
+                !edit_path.edit_path_graphs.back().IsEdge(current_node, current_neighbor)) {
                 continue;
             }
-            INDEX min = std::min(neighbor, source_node);
-            INDEX max = std::max(neighbor, source_node);
             const EditOperation edge_deletion = {
                 .operationObject = OperationObject::EDGE,
                 .type = EditType::DELETE,
-                .edge = {min, max},
+                .edge = {std::min<INDEX>(neighbor, source_node), std::max<INDEX>(neighbor, source_node)},
             };
-
             if (edit_path.remaining_edge_deletions.contains(edge_deletion)) {
                 remove_edge(edit_path, edge_deletion, remove_isolated_nodes);
-            }
-            else {
-
-                std::cerr << "Warning: Edge deletion " << edge_deletion << " not found in remaining edge deletions when removing node " << operation << std::endl;
             }
         }
         if (!edit_path.remaining_node_deletions.contains(operation)) {
             // it could be that the remove edge operations already removed the node. Thus, we check again if the node still exists in the remaining_node_deletions
             return;
         }
-        current_node = edit_path.source_to_current[source_node];
-        if (edit_path.edit_path_graphs.back().degree(current_node) != 0) {
-            // RemoveNode would refuse, but the maps below would still be shifted (C4-10)
+        if (edit_path.edit_path_graphs.back().degree(edit_path.source_to_current[source_node]) != 0) {
+            // an incident edge is not among the remaining edge deletions: RemoveNode would refuse, but the maps
+            // below would still be shifted (C4-10)
             throw std::logic_error("get_edit_path: node " + std::to_string(source_node) +
                                    " still has edges after its incident edge deletions");
         }
     }
-    // new graph
-    T new_graph = edit_path.edit_path_graphs.back();
+    const NodeId current_node = edit_path.source_to_current[source_node];
+    const EditOperation current_operation = {
+        .operationObject = OperationObject::NODE,
+        .type = EditType::DELETE,
+        .node = current_node,
+    };
+    T& new_graph = edit_path.PushStep();
     new_graph.RemoveNode(current_node);
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
 
     // Updating the maps
     for (NodeId i = source_node + 1; i < graphs.first->nodes(); ++i) {
@@ -579,8 +556,7 @@ inline void GEDEvaluation<T>::remove_node(EditPath<T> &edit_path, const EditOper
         }
     }
     edit_path.source_to_current[source_node] = GED_INVALID_NODE;
-
-    edit_path.Update(std::move(new_graph), operation, current_operation);
+    edit_path.Record(operation, current_operation);
 }
 
 template <typename T>
@@ -589,15 +565,12 @@ inline void GEDEvaluation<T>::add_edge(EditPath<T> &edit_path, const EditOperati
     const NodeId target_i = operation.edge.first;
     const NodeId target_j = operation.edge.second;
 
-    NodeId current_i = edit_path.target_to_current[target_i];
-    NodeId current_j = edit_path.target_to_current[target_j];
-
     // C4-01: a target node is present in the current graph iff its current id is a valid node id there.
     // Nodes not inserted yet still hold the mapping's sentinel (>= nodes()). Both checks are made before
     // any insertion. (The old bound max(n1, n2) failed once the current graph grew beyond it.)
     const INDEX current_nodes = edit_path.edit_path_graphs.back().nodes();
-    const bool first_node_inserted = current_i < current_nodes;
-    const bool second_node_inserted = current_j < current_nodes;
+    const bool first_node_inserted = edit_path.target_to_current[target_i] < current_nodes;
+    const bool second_node_inserted = edit_path.target_to_current[target_j] < current_nodes;
 
     if (!first_node_inserted) {
         const EditOperation first_node_insertion = {
@@ -616,34 +589,28 @@ inline void GEDEvaluation<T>::add_edge(EditPath<T> &edit_path, const EditOperati
         add_node(edit_path, second_node_insertion);
     }
 
-    // Update last graph if node is inserted
-    const T& last_graph = edit_path.edit_path_graphs.back();
-    // new graph after inserting the edge
-    current_i = edit_path.target_to_current[target_i];
-    current_j = edit_path.target_to_current[target_j];
-
+    const NodeId current_i = edit_path.target_to_current[target_i];
+    const NodeId current_j = edit_path.target_to_current[target_j];
     const EditOperation current_operation = {
         .operationObject = OperationObject::EDGE,
         .type = EditType::INSERT,
         .edge = {current_i, current_j},
     };
-
-    T new_graph = last_graph;
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
-    std::vector<double> edge_features = edit_path.target_graph->GetEdgeData(EDGE(target_i, target_j));
+    // new graph after inserting the edge
+    T& new_graph = edit_path.PushStep();
+    const std::vector<double>& edge_features = edit_path.target_graph->GetEdgeData(EDGE(target_i, target_j));
     new_graph.AddEdge(current_i, current_j, edge_features, true);
     if (edit_path.compute_connectivity) {
         new_graph.GetConnectivity();
     }
-    edit_path.Update(std::move(new_graph), operation, current_operation);
+    edit_path.Record(operation, current_operation);
 }
 
 template <typename T>
 inline void GEDEvaluation<T>::add_node(EditPath<T> &edit_path, const EditOperation &operation) {
-    const T& last_graph = edit_path.edit_path_graphs.back();
+    const NodeId new_id = edit_path.edit_path_graphs.back().nodes();
     // new graph after inserting the node
-    auto new_graph = last_graph;
+    T& new_graph = edit_path.PushStep();
     // C4-03: the inserted node gets the target node's features (not {label}). K6: it is labelled whenever
     // either graph is labelled (label() is 0 on an unlabelled graph, as in GEDLIB), so the final graph
     // carries the target's labels even if the current graph is UNLABELED (e.g. all source nodes deleted).
@@ -653,46 +620,35 @@ inline void GEDEvaluation<T>::add_node(EditPath<T> &edit_path, const EditOperati
     } else {
         new_graph.AddNodes(1, std::vector<Label>{}, node_data);
     }
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
-
-    auto current_operation = EditOperation{
+    const auto current_operation = EditOperation{
         .operationObject = OperationObject::NODE,
         .type = EditType::INSERT,
-        .node = last_graph.nodes(),
+        .node = new_id,
     };
-
     //Update the maps
-    edit_path.target_to_current[operation.node] = last_graph.nodes();
-
-    edit_path.Update(std::move(new_graph), operation, current_operation);
+    edit_path.target_to_current[operation.node] = new_id;
+    edit_path.Record(operation, current_operation);
 }
 
 template <typename T>
 inline void GEDEvaluation<T>::relabel_edge(EditPath<T> &edit_path, const EditOperation &operation) {
-    const T& last_graph = edit_path.edit_path_graphs.back();
-    T new_graph = last_graph;
-    NodeId source_i = operation.edge.first;
-    NodeId source_j = operation.edge.second;
-    NodeId target_i = edit_path.node_mapping.first[source_i];
-    NodeId target_j = edit_path.node_mapping.first[source_j];
-    NodeId current_i = edit_path.target_to_current[target_i];
-    NodeId current_j = edit_path.target_to_current[target_j];
+    const NodeId source_i = operation.edge.first;
+    const NodeId source_j = operation.edge.second;
+    const NodeId target_i = edit_path.node_mapping.first[source_i];
+    const NodeId target_j = edit_path.node_mapping.first[source_j];
+    const NodeId current_i = edit_path.target_to_current[target_i];
+    const NodeId current_j = edit_path.target_to_current[target_j];
 
     const EditOperation current_operation = {
         .operationObject = OperationObject::EDGE,
         .type = EditType::RELABEL,
         .edge = {current_i, current_j},
     };
-
+    // a copy: RelabelEdge takes a non-const reference in one overload
     std::vector<double> target_edge_data = edit_path.target_graph->GetEdgeData(EDGE(target_i, target_j));
-
+    T& new_graph = edit_path.PushStep();
     new_graph.RelabelEdge(current_i, current_j, target_edge_data);
-
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
-
-    edit_path.Update(std::move(new_graph), operation, current_operation);
+    edit_path.Record(operation, current_operation);
 }
 
 template <typename T>
@@ -706,17 +662,11 @@ inline void GEDEvaluation<T>::relabel_node(EditPath<T> &edit_path, const EditOpe
         .type = EditType::RELABEL,
         .node = current_i,
     };
-
-    const T& last_graph = edit_path.edit_path_graphs.back();
-    T new_graph = last_graph;
-    Label target_label = edit_path.target_graph->label(target_i);
-    std::vector<double> target_node_data = edit_path.target_graph->GetNodeData(target_i);
+    const Label target_label = edit_path.target_graph->label(target_i);
+    const std::vector<double>& target_node_data = edit_path.target_graph->GetNodeData(target_i);
+    T& new_graph = edit_path.PushStep();
     new_graph.RelabelNode(current_i, target_label, target_node_data);
-
-    const std::string name = edit_path.source_graph->GetName() + "_step_" + std::to_string(edit_path.edit_path_graphs.size()) + "_" + edit_path.target_graph->GetName();
-    new_graph.SetName(name);
-
-    edit_path.Update(std::move(new_graph), operation, current_operation);
+    edit_path.Record(operation, current_operation);
 }
 
 template<typename T>
