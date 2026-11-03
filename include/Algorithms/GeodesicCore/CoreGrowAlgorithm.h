@@ -63,7 +63,7 @@ private:
     GraphStruct& _graph;
 };
 
-void CoreGrowAlgorithm::Run(CoreGrowAlgorithmParameters& parameters){
+inline void CoreGrowAlgorithm::Run(CoreGrowAlgorithmParameters& parameters){
     // create the _graph closure
     GraphClosure gc = GraphClosure(_graph);
     parameters.closureParameters.closureType = EGraphClosureType::EXACT_GEODESIC;

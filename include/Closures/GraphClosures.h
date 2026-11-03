@@ -447,7 +447,7 @@ inline void GraphClosure::set_break_condition(bool &break_condition, std::deque<
     }
 }
 
-void GraphClosure::get_generators(OuterplanarComponent& outerplanarComponent, std::set<NodeId> &input_set,
+inline void GraphClosure::get_generators(OuterplanarComponent& outerplanarComponent, std::set<NodeId> &input_set,
                                   std::set<NodeId> &generator_set) {
     // TODO get the three defining generators for each face
     generator_set.clear();
@@ -456,7 +456,7 @@ void GraphClosure::get_generators(OuterplanarComponent& outerplanarComponent, st
     generator_set = input_set;
 }
 
-void GraphClosure::substructure_approximation(GraphClosureParameters& parameters) {
+inline void GraphClosure::substructure_approximation(GraphClosureParameters& parameters) {
     parameters.frequency.clear();
     parameters.frequency.resize(_graph.nodes(), 0);
     if (parameters.relative_threshold != 0){

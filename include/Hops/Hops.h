@@ -435,7 +435,7 @@ inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParam
     }
 }
 
-void Hops::FastRun(long double accumulatedMean, long double accumulatedStd,
+inline void Hops::FastRun(long double accumulatedMean, long double accumulatedStd,
                    long double nodeMean, long double nodeStd, UInt64 OverallIterations, UInt64 OverallZeroIterations,
                    unsigned int accumulatedApproximatedGED, unsigned int approximatedGED,
                    std::vector<UInt64> &estimations, std::vector<long double> &snapShotEstimation,
@@ -576,7 +576,7 @@ void Hops::FastRun(long double accumulatedMean, long double accumulatedStd,
     }
 }
 
-void Hops::RandomRun(long double accumulatedMean, long double accumulatedStd,
+inline void Hops::RandomRun(long double accumulatedMean, long double accumulatedStd,
                    long double nodeMean, long double nodeStd, UInt64 OverallIterations, UInt64 OverallZeroIterations,
                    unsigned int accumulatedApproximatedGED, unsigned int approximatedGED,
                    std::vector<UInt64> &estimations, std::vector<long double> &snapShotEstimation,
@@ -1270,7 +1270,7 @@ inline bool Hops::CheckValidGraphEmbedding(const Nodes &nodes, unsigned int &emb
     return true;
 }
 
-void Hops::Automorphisms(size_t graphId,RunParameters rParameters) {
+inline void Hops::Automorphisms(size_t graphId,RunParameters rParameters) {
     GraphStruct pattern = this->graphs[graphId];
     this->Run(graphId, pattern, rParameters);
 }

@@ -47,7 +47,7 @@ private:
     GraphStruct& _graph;
 };
 
-void EvaluateApproximations::Evaluation(ParametersEvaluation &params) {
+inline void EvaluateApproximations::Evaluation(ParametersEvaluation &params) {
     // for each node run a BFS in the _graph and in the layering trees and compare the results
     std::mt19937_64 generator(params.seed);
     std::vector<INDEX> graphDistances;

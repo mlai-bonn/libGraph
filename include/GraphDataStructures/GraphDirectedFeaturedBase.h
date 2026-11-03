@@ -523,14 +523,14 @@ inline void DDataGraph::Init(const std::string &name, int size, int edges, int n
     this->_node_data.resize(nodes());
 }
 
-void DDataGraph::ReadNodeFeatures(double value, INDEX pos, const std::string &nodeFeatureName) {
+inline void DDataGraph::ReadNodeFeatures(double value, INDEX pos, const std::string &nodeFeatureName) {
     this->_node_data[pos].emplace_back(value);
     if (nodeFeatureName == "label") {
         this->_labels.emplace_back((int) value);
     }
 }
 
-bool DDataGraph::ReadEdges(INDEX Src, INDEX Dst, std::vector<double> &edgeData) {
+inline bool DDataGraph::ReadEdges(INDEX Src, INDEX Dst, std::vector<double> &edgeData) {
     return this->AddEdge(Src, Dst, edgeData, true);
 }
 

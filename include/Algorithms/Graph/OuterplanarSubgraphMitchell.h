@@ -160,20 +160,20 @@ private:
     int _seed;
 };
 
-OuterPlanarSubgraphMitchell::OuterPlanarSubgraphMitchell(const GraphStruct& graph)  : OuterplanarSubgraph(graph) {
+inline OuterPlanarSubgraphMitchell::OuterPlanarSubgraphMitchell(const GraphStruct& graph)  : OuterplanarSubgraph(graph) {
     GetBiconnectedComponentsMitchell();
     Init();
 }
 
-AlgorithmEdge::AlgorithmEdge(const NodePair& nodePair, bool type)
+inline AlgorithmEdge::AlgorithmEdge(const NodePair& nodePair, bool type)
         : _nodePair(nodePair), _type(type){}
 
-bool AlgorithmEdge::original_edge() const {
+inline bool AlgorithmEdge::original_edge() const {
     return _type;
 }
 
 
-void OuterPlanarSubgraphMitchell::getValidNeighbor(GraphStruct& graph, std::unordered_map<NodePair, AlgorithmEdge, hashNodePair>& algEdges, int nodeId, int neighborIdx, NodeId &neighborId) {
+inline void OuterPlanarSubgraphMitchell::getValidNeighbor(GraphStruct& graph, std::unordered_map<NodePair, AlgorithmEdge, hashNodePair>& algEdges, int nodeId, int neighborIdx, NodeId &neighborId) {
     neighborId = -1;
     int validIdx = -1;
     for (int i = 0; i < graph.degree(nodeId); ++i) {
@@ -187,7 +187,7 @@ void OuterPlanarSubgraphMitchell::getValidNeighbor(GraphStruct& graph, std::unor
     }
 }
 
-void OuterPlanarSubgraphMitchell::Init() {
+inline void OuterPlanarSubgraphMitchell::Init() {
     int componentCounter = 0;
     nodeToComponentAndId = std::vector<std::list<int>>(this->_graph.nodes(), std::list<int>());
     for (auto const & component : biconnectedComponents) {
@@ -224,7 +224,7 @@ void OuterPlanarSubgraphMitchell::Init() {
     }
 }
 
-void OuterPlanarSubgraphMitchell::GetBiconnectedComponentsMitchell() {
+inline void OuterPlanarSubgraphMitchell::GetBiconnectedComponentsMitchell() {
     std::vector<std::vector<NodeId>> components;
     GraphAlgorithms::GetBiconnectedComponents(_graph, components);
     for (auto component : components) {
@@ -238,7 +238,7 @@ void OuterPlanarSubgraphMitchell::GetBiconnectedComponentsMitchell() {
 
 }
 
-void OuterPlanarSubgraphMitchell::generate(GraphStruct& subgraph, int seed, bool p) {
+inline void OuterPlanarSubgraphMitchell::generate(GraphStruct& subgraph, int seed, bool p) {
     this->_seed = seed;
     this->_print = p;
     std::mt19937_64 _gen(seed);
@@ -275,7 +275,7 @@ void OuterPlanarSubgraphMitchell::generate(GraphStruct& subgraph, int seed, bool
     }
 }
 
-void OuterPlanarSubgraphMitchell::BiconnectedComponentSampling(GraphStruct& subgraph, BiconnectedComponent& biCom, std::mt19937_64& _gen) {
+inline void OuterPlanarSubgraphMitchell::BiconnectedComponentSampling(GraphStruct& subgraph, BiconnectedComponent& biCom, std::mt19937_64& _gen) {
     GraphStruct& component = biconnectedComponents[biCom.componentId];
     INDEX nodeNum = component.nodes();
     currentComponent = biCom;
@@ -380,7 +380,7 @@ void OuterPlanarSubgraphMitchell::BiconnectedComponentSampling(GraphStruct& subg
     }
 }
 
-void OuterPlanarSubgraphMitchell::DeleteRandomEdge(const PrintSteps& printing, std::mt19937_64& _gen) {
+inline void OuterPlanarSubgraphMitchell::DeleteRandomEdge(const PrintSteps& printing, std::mt19937_64& _gen) {
     while(!removableEdges.empty()){
         //Get random edge from all the edges which can be removed
         int idx = std::uniform_int_distribution<int>(0, (int) removableEdges.size() - 1)(_gen);
@@ -438,7 +438,7 @@ void OuterPlanarSubgraphMitchell::DeleteRandomEdge(const PrintSteps& printing, s
     }
 }
 
-void OuterPlanarSubgraphMitchell::UpdateDegrees(NodeId id) {
+inline void OuterPlanarSubgraphMitchell::UpdateDegrees(NodeId id) {
     int componentId = nodeIdToComponentId(id);
     --currentComponent.nodeDegrees[componentId];
     if (currentComponent.nodeDegrees[componentId] == 2){
@@ -446,7 +446,7 @@ void OuterPlanarSubgraphMitchell::UpdateDegrees(NodeId id) {
     }
 }
 
-void OuterPlanarSubgraphMitchell::CollapseTriangle(GraphStruct& component, AlgorithmEdge& edgeA, AlgorithmEdge& edgeB, NodePair& triangulationPair, const PrintSteps& printing, std::mt19937_64& _gen) {
+inline void OuterPlanarSubgraphMitchell::CollapseTriangle(GraphStruct& component, AlgorithmEdge& edgeA, AlgorithmEdge& edgeB, NodePair& triangulationPair, const PrintSteps& printing, std::mt19937_64& _gen) {
     AlgorithmEdge* triangulationEdge = nullptr;
     edgeA.set_valid(false);
     edgeB.set_valid(false);
@@ -495,7 +495,7 @@ void OuterPlanarSubgraphMitchell::CollapseTriangle(GraphStruct& component, Algor
     }
 }
 
-void OuterPlanarSubgraphMitchell::UpdateTriangulationForest(const NodePair &triangulationEdge, const NodePair &edgeA,
+inline void OuterPlanarSubgraphMitchell::UpdateTriangulationForest(const NodePair &triangulationEdge, const NodePair &edgeA,
                                                             const NodePair &edgeB, NodeId v) {
 
     //Add collapsed edges to collapse tree and connect to base edge
@@ -505,7 +505,7 @@ void OuterPlanarSubgraphMitchell::UpdateTriangulationForest(const NodePair &tria
 
 }
 
-void OuterPlanarSubgraphMitchell::DeleteEdges(std::vector<TriangulationForest::TFNode*> &path, const PrintSteps& printSteps, bool includingFirstEdge) {
+inline void OuterPlanarSubgraphMitchell::DeleteEdges(std::vector<TriangulationForest::TFNode*> &path, const PrintSteps& printSteps, bool includingFirstEdge) {
     for (auto const node : path) {
         if (!includingFirstEdge){
             includingFirstEdge = true;
@@ -526,7 +526,7 @@ void OuterPlanarSubgraphMitchell::DeleteEdges(std::vector<TriangulationForest::T
 }
 
 
-void TriangulationForest::AddNode(TriangulationForest::NodeType nodeType, AlgorithmEdge* edge, NodeId nodeId) {
+inline void TriangulationForest::AddNode(TriangulationForest::NodeType nodeType, AlgorithmEdge* edge, NodeId nodeId) {
     _nodes.emplace_back(TFNode(nodeType, edge, nodeId));
     if (nodeType == NodeType::EDGE){
         edgeMap[edge->edge()] = (int) _nodes.size() - 1;
@@ -536,17 +536,17 @@ void TriangulationForest::AddNode(TriangulationForest::NodeType nodeType, Algori
     }
 }
 
-void TriangulationForest::AddEdge(NodeId nodeId, const NodePair& nodePair) {
+inline void TriangulationForest::AddEdge(NodeId nodeId, const NodePair& nodePair) {
     TFNode* srcNode = GetNode(nodeId);
     srcNode->children.emplace_back(edgeMap[nodePair]);
 }
 
-void TriangulationForest::AddEdge(const NodePair &nodePair, NodeId nodeId) {
+inline void TriangulationForest::AddEdge(const NodePair &nodePair, NodeId nodeId) {
     TFNode* srcNode = GetNode(nodePair);
     srcNode->children.emplace_back(nodeMap[nodeId]);
 }
 
-TriangulationForest::TFNode* TriangulationForest::rand_neighbor(TFNode* node, std::mt19937_64 &gen) {
+inline TriangulationForest::TFNode* TriangulationForest::rand_neighbor(TFNode* node, std::mt19937_64 &gen) {
     TFNode* neighbor = nullptr;
     if (!node->children.empty()){
         int rndIdx = std::uniform_int_distribution<int>(0, (int) node->children.size() - 1)(gen);
@@ -556,7 +556,7 @@ TriangulationForest::TFNode* TriangulationForest::rand_neighbor(TFNode* node, st
     return neighbor;
 }
 
-void TriangulationForest::GetValidPath(const NodePair &nodePair, std::vector<TFNode*>& path, std::mt19937_64& gen) {
+inline void TriangulationForest::GetValidPath(const NodePair &nodePair, std::vector<TFNode*>& path, std::mt19937_64& gen) {
     path.clear();
     TFNode* pathRoot = GetNode(nodePair);
     path.emplace_back(GetNode(nodePair));
@@ -586,12 +586,12 @@ void TriangulationForest::GetValidPath(const NodePair &nodePair, std::vector<TFN
     }
 }
 
-bool TriangulationForest::GetValidDeletePath(const NodePair &nodePair, std::vector<TFNode*>& path, std::mt19937_64& gen) {
+inline bool TriangulationForest::GetValidDeletePath(const NodePair &nodePair, std::vector<TFNode*>& path, std::mt19937_64& gen) {
     GetValidPath(nodePair, path, gen);
     return (int) path.size() > 0 && path.back()->correspondingEdge->original_edge();
 }
 
-void TriangulationForest::print() const{
+inline void TriangulationForest::print() const{
     for (auto const & node : _nodes) {
         for (auto const & children : node.children) {
             if (node.nodeType == NodeType::NODE){
@@ -617,7 +617,7 @@ void TriangulationForest::print() const{
     std::cout << std::endl;
 }
 
-void TriangulationForest::AddPath(std::vector<TFNode *> path) {
+inline void TriangulationForest::AddPath(std::vector<TFNode *> path) {
     for (int i = 0; i < path.size() - 1; ++i) {
         if (path[i+1]->nodeType == NodeType::NODE){
             path[i]->children.emplace_back(nodeMap[path[i+1]->nodeId]);
@@ -629,13 +629,13 @@ void TriangulationForest::AddPath(std::vector<TFNode *> path) {
 }
 
 
-void OuterPlanarSubgraphMitchell::PrintSteps::printTriangulationStep(const Triangle& triangle) const{
+inline void OuterPlanarSubgraphMitchell::PrintSteps::printTriangulationStep(const Triangle& triangle) const{
     std::cout << "\t\t\t\t" << "Triangulate ";
     triangle.print();
     std::cout << std::endl;
 }
 
-void OuterPlanarSubgraphMitchell::PrintSteps::printDeleteStep(std::vector<TriangulationForest::TFNode*>& path) const {
+inline void OuterPlanarSubgraphMitchell::PrintSteps::printDeleteStep(std::vector<TriangulationForest::TFNode*>& path) const {
     std::cout << "\t\t\t\t" << "Delete Edges ";
     for (auto const & node : path) {
         if (node->nodeType == TriangulationForest::NodeType::EDGE){
@@ -647,22 +647,22 @@ void OuterPlanarSubgraphMitchell::PrintSteps::printDeleteStep(std::vector<Triang
     std::cout << std::endl;
 }
 
-void OuterPlanarSubgraphMitchell::PrintSteps::printRemovedNode(NodeId i) const {
+inline void OuterPlanarSubgraphMitchell::PrintSteps::printRemovedNode(NodeId i) const {
     std::cout << "\t\t\t" << "Removed Node " << i;
     std::cout << std::endl;
 }
 
-void OuterPlanarSubgraphMitchell::PrintSteps::printTriangulationForest() const {
+inline void OuterPlanarSubgraphMitchell::PrintSteps::printTriangulationForest() const {
     std::cout << "\t\t\t\t" << "New Triangulation Forest ";
     _triangulationForest.print();
 }
 
-void OuterPlanarSubgraphMitchell::PrintSteps::printEdge(const NodePair & pair) const {
+inline void OuterPlanarSubgraphMitchell::PrintSteps::printEdge(const NodePair & pair) const {
     std::cout << "\t\t\t\t" << "Delete Base Edge ";
     pair.print();
 }
 
-int OuterPlanarSubgraphMitchell::nodeIdToComponentId(NodeId nodeId) const {
+inline int OuterPlanarSubgraphMitchell::nodeIdToComponentId(NodeId nodeId) const {
     return nodeToComponentAndId[nodeId].front();
 }
 

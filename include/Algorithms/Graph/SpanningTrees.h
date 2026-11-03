@@ -29,7 +29,7 @@
  * @param seed The _seed for the random number generator. Only used if deterministic = false.
  * @return The number of components in the _graph.
  */
-static int BFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId root_node_id, std::vector<bool>& visited, std::vector<INDEX>& distances, bool deterministic = true, int seed = 0);
+inline int BFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId root_node_id, std::vector<bool>& visited, std::vector<INDEX>& distances, bool deterministic = true, int seed = 0);
 
 /**
  * @brief Generates a depth first search spanning tree of the given _graph.
@@ -40,7 +40,7 @@ static int BFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId r
  * @param seed The _seed for the random number generator. Only used if deterministic = false.
   * @return The number of components in the _graph.
  */
-static int DFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId root_node_id, std::vector<bool>& visited, std::vector<INDEX>& distances, bool deterministic = true, int seed = 0);
+inline int DFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId root_node_id, std::vector<bool>& visited, std::vector<INDEX>& distances, bool deterministic = true, int seed = 0);
 
 /**
  * @brief Generates a breadth first search spanning tree of the given _graph.
@@ -51,7 +51,7 @@ static int DFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId r
  * @param seed The _seed for the random number generator. Only used if deterministic = false.
  * @return The number of components in the _graph.
  */
-static int BFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_node_id, bool deterministic = true, int seed = 0);
+inline int BFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_node_id, bool deterministic = true, int seed = 0);
 
 /**
  * @brief Generates a depth first search spanning tree of the given _graph.
@@ -62,11 +62,11 @@ static int BFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_
  * @param seed The _seed for the random number generator. Only used if deterministic = false.
   * @return The number of components in the _graph.
  */
-static int DFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_node_id, bool deterministic = true, int seed = 0);
+inline int DFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_node_id, bool deterministic = true, int seed = 0);
 
-static void BFSSpanningTrees(const GraphStruct& graph, std::vector<GraphStruct>& trees, int tree_number, int seed, const std::string& output_path = "");
+inline void BFSSpanningTrees(const GraphStruct& graph, std::vector<GraphStruct>& trees, int tree_number, int seed, const std::string& output_path = "");
 
-static void BFSSpanningTrees(GraphExtended& graph, std::vector<GraphStruct>& trees, int tree_number, int seed, const std::string& output_path = "");
+inline void BFSSpanningTrees(GraphExtended& graph, std::vector<GraphStruct>& trees, int tree_number, int seed, const std::string& output_path = "");
 
 
 
@@ -466,7 +466,7 @@ inline int DFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_
     return components;
 }
 
-void BFSSpanningTrees(GraphExtended &graph, std::vector<GraphStruct> &subtrees, int tree_number, int seed, const std::string& out_path) {
+inline void BFSSpanningTrees(GraphExtended &graph, std::vector<GraphStruct> &subtrees, int tree_number, int seed, const std::string& out_path) {
 
     std::mt19937_64 gen(seed);
     std::uniform_int_distribution<NodeId> root_node_dist(0, graph.nodes() - 1);
@@ -499,7 +499,7 @@ void BFSSpanningTrees(GraphExtended &graph, std::vector<GraphStruct> &subtrees, 
     }
 }
 
-void BFSSpanningTrees(const GraphStruct &graph, std::vector<GraphStruct> &subtrees, int tree_number, int seed, const std::string& output_path) {
+inline void BFSSpanningTrees(const GraphStruct &graph, std::vector<GraphStruct> &subtrees, int tree_number, int seed, const std::string& output_path) {
 
     std::mt19937_64 gen(seed);
     std::uniform_int_distribution<NodeId> root_node_dist(0, graph.nodes() - 1);

@@ -255,7 +255,7 @@ inline void GraphAlgorithms::GetBiconnectedOuterplanarFaceNum(GraphStruct &compo
     }
 }
 
-void GraphAlgorithms::CheckingOuterpanarity(const GraphStruct &graph, const GraphStruct &outerplanarSubgraph, int &notOuterplanarSubgraphs,
+inline void GraphAlgorithms::CheckingOuterpanarity(const GraphStruct &graph, const GraphStruct &outerplanarSubgraph, int &notOuterplanarSubgraphs,
                            int &notMaximalSubgraphs, std::vector<int> &nonOuterplanarSeeds,
                            std::vector<int> &nonMaximalSeeds, std::vector<double> &algorithmMissingEdges,
                            std::vector<double> &maximalEdges, int seed) {
@@ -296,7 +296,7 @@ void GraphAlgorithms::CheckingOuterpanarity(const GraphStruct &graph, const Grap
     maximalEdges.emplace_back(outerplanarSubgraph.edges() + missingEdges.size());
 }
 
-bool GraphAlgorithms::IsOuterPlanar(const GraphStruct &graph, NodeId src, NodeId dst) {
+inline bool GraphAlgorithms::IsOuterPlanar(const GraphStruct &graph, NodeId src, NodeId dst) {
     std::vector<std::vector<NodeId>> components;
     GetBiconnectedComponents(graph, components);
     for (const auto& component : components) {
@@ -366,7 +366,7 @@ bool GraphAlgorithms::IsOuterPlanar(const GraphStruct &graph, NodeId src, NodeId
     return true;
 }
 
-bool GraphAlgorithms::IsMaximalOuterplanarSubgraph(const GraphStruct &graph, const GraphStruct & subgraph, std::vector<NodePair>& missingEdges) {
+inline bool GraphAlgorithms::IsMaximalOuterplanarSubgraph(const GraphStruct &graph, const GraphStruct & subgraph, std::vector<NodePair>& missingEdges) {
     bool outerplanar = IsOuterPlanar(subgraph);
     if (!outerplanar){
         return false;
@@ -479,7 +479,7 @@ inline void GraphAlgorithms::BCCUtil(const GraphStruct& graph, std::vector<std::
 // discovery time) that can be reached from subtree
 // rooted with current vertex
 // *st -- >> To store visited edges
-void GraphAlgorithms::BCCUtil(GraphExtended& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges)
+inline void GraphAlgorithms::BCCUtil(GraphExtended& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges)
 {
 
     // Initialize discovery time and low value
@@ -781,7 +781,7 @@ inline void GraphAlgorithms::GetLargestConnectedComponent(const GraphStruct &gra
 }
 
 
-void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std::vector<std::vector<NodeId>> &components) {
+inline void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std::vector<std::vector<NodeId>> &components) {
     components.clear();
     graph.ResetSearchInformation();
     std::vector<NodeId> low = std::vector<NodeId>(graph.nodes(), -1);
@@ -815,7 +815,7 @@ void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std::vector
 
 }
 
-void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std::vector<GraphExtended> &components) {
+inline void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std::vector<GraphExtended> &components) {
     std::vector<std::vector<NodeId>> component_nodes;
     GraphAlgorithms::GetBiconnectedComponents(graph, component_nodes);
     components.clear();

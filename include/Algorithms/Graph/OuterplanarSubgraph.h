@@ -97,7 +97,7 @@ struct OuterplanarGraphStatistics{
     void evaluate(std::vector<std::string>& headers, std::vector<std::string>& values) const;
 };
 
-void OuterplanarGraphStatistics::getStatistics(const GraphStruct &outerplanarGraph) {
+inline void OuterplanarGraphStatistics::getStatistics(const GraphStruct &outerplanarGraph) {
     std::vector<GraphStruct> components;
     GraphAlgorithms::GetBiconnectedComponents(outerplanarGraph, components);
     this->ComponentSizes.clear();
@@ -116,12 +116,12 @@ void OuterplanarGraphStatistics::getStatistics(const GraphStruct &outerplanarGra
     this->FaceNumbers.emplace_back(*std::max_element(this->ComponentFaces.back().begin(), this->ComponentFaces.back().end()));
 }
 
-OuterplanarGraphStatistics::OuterplanarGraphStatistics(const GraphStruct& outerplanarGraph) {
+inline OuterplanarGraphStatistics::OuterplanarGraphStatistics(const GraphStruct& outerplanarGraph) {
     getStatistics(outerplanarGraph);
 }
 
 
-void OuterplanarGraphStatistics::evaluate(std::vector<std::string> &headers, std::vector<std::string> &values) const {
+inline void OuterplanarGraphStatistics::evaluate(std::vector<std::string> &headers, std::vector<std::string> &values) const {
     headers.clear();
     values.clear();
     headers = {"Avg. Component Number", "Std. Component Number", "Avg. Biggest Component", "Std. Biggest Component", "Avg. Face Number", "Std. Face Number"};

@@ -44,7 +44,7 @@ private:
     void set();
 };
 
-void OuterplanarGraphData::Reset(INDEX size) {
+inline void OuterplanarGraphData::Reset(INDEX size) {
     GraphStruct::Reset(size);
     nodeToComponents.clear();
     maxCompSize.clear();
@@ -56,12 +56,12 @@ void OuterplanarGraphData::Reset(INDEX size) {
     this->maxCompSize = std::vector<int>(size, 0);
 }
 
-void OuterplanarGraphData::Regenerate(INDEX size) {
+inline void OuterplanarGraphData::Regenerate(INDEX size) {
     Reset(size);
     set();
 }
 
-void OuterplanarGraphData::set() {
+inline void OuterplanarGraphData::set() {
     if (nodeToComponents.empty()){
         this->init_outerplanar();
     }
@@ -122,27 +122,27 @@ void OuterplanarGraphData::set() {
     //bbTree.tree.init();
 }
 
-void OuterplanarGraphData::get_components(NodeId nodeId, std::vector<NodeOrComponent> &nodeOrComponent) {
+inline void OuterplanarGraphData::get_components(NodeId nodeId, std::vector<NodeOrComponent> &nodeOrComponent) {
     nodeOrComponent.clear();
     for(auto const & bbnode : bbTree.nodeToBBNodes[nodeId]){
         nodeOrComponent.emplace_back(bbTree.BBNodesToNodeOrComponent[bbnode]);
     }
 }
 
-void OuterplanarGraphData::get_bb_tree_ids(NodeId nodeId, std::set<NodeId>& ids) {
+inline void OuterplanarGraphData::get_bb_tree_ids(NodeId nodeId, std::set<NodeId>& ids) {
     ids.insert(bbTree.nodeToBBNodes[nodeId].begin(), bbTree.nodeToBBNodes[nodeId].end());
 }
 
-void OuterplanarGraphData::init_outerplanar() {
+inline void OuterplanarGraphData::init_outerplanar() {
     nodeToComponents = std::vector<std::vector<int>>(nodes());
     maxCompSize = std::vector<int>(nodes(), 0);
 }
 
-void OuterplanarComponent::getInnerFaces() {
+inline void OuterplanarComponent::getInnerFaces() {
 
 }
 
-BBTree::~BBTree() {
+inline BBTree::~BBTree() {
 }
 
 

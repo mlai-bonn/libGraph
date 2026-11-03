@@ -31,7 +31,7 @@ struct LayeringPartition {
     std::vector<LayeringCluster> partitions;
 };
 
-LayeringPartition::LayeringPartition(const GraphStruct &graph, NodeId root_node_id, int seed) {
+inline LayeringPartition::LayeringPartition(const GraphStruct &graph, NodeId root_node_id, int seed) {
     // create the layering tree
     std::mt19937_64 generator(seed);
     if (root_node_id == -1) {
@@ -165,7 +165,7 @@ struct LayeringTree {
     GraphStruct tree;
 };
 
-LayeringTree::LayeringTree(GraphStruct &graph, int seed, NodeId root_node_id) : layeringPartition(graph, root_node_id, seed) {
+inline LayeringTree::LayeringTree(GraphStruct &graph, int seed, NodeId root_node_id) : layeringPartition(graph, root_node_id, seed) {
     // create the layering tree
     std::mt19937_64 generator(seed);
     tree = GraphStruct("Layering Tree", graph.nodes());

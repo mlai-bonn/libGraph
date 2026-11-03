@@ -20,7 +20,7 @@ public:
 };
 #include "io.txx"
 
-static void ArgumentRange(char** argv, int argc, int i, std::vector<int>& output){
+inline void ArgumentRange(char** argv, int argc, int i, std::vector<int>& output){
     output.clear();
     int min = std::stoi(argv[i+1]);
     int max;
@@ -47,7 +47,7 @@ static void ArgumentRange(char** argv, int argc, int i, std::vector<int>& output
     }
     std::cout << min << " " << max << " " << step << std::endl;
 }
-static void ArgumentList(char** argv, int argc, int i, std::vector<std::string>& output) {
+inline void ArgumentList(char** argv, int argc, int i, std::vector<std::string>& output) {
     output.clear();
     for (int j = i + 1; j < argc; ++j) {
         if (std::string(argv[j]).find("--") != std::string::npos) {
@@ -58,7 +58,7 @@ static void ArgumentList(char** argv, int argc, int i, std::vector<std::string>&
     }
 }
 
-static void ArgumentList(char** argv, int argc, int i, std::vector<int>& output) {
+inline void ArgumentList(char** argv, int argc, int i, std::vector<int>& output) {
     output.clear();
     for (int j = i + 1; j < argc; ++j) {
         if (std::string(argv[j]).find("--") != std::string::npos) {

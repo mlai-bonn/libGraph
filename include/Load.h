@@ -13,13 +13,13 @@
 #include <cstring>
 //    labels_from_gml("D:\\EigeneDokumente\\Forschung\\Code\\cyclic_hops\\data\\graphs\\soc-pokec\\soc-pokec.gml", "D:\\EigeneDokumente\\Forschung\\Code\\cyclic_hops\\data\\graphs\\soc-pokec\\soc-pokec.labels");
 
-static void removeCharsFromString(std::string &str,const char* charsToRemove ) {
+inline void removeCharsFromString(std::string &str,const char* charsToRemove ) {
     for ( unsigned int i = 0; i < strlen(charsToRemove); ++i ) {
         str.erase( remove(str.begin(), str.end(), charsToRemove[i]), str.end() );
     }
 }
 
-static void labels_from_gml(std::string input_path, std::string output_path){
+inline void labels_from_gml(std::string input_path, std::string output_path){
     std::ifstream infile(input_path);
     std::string line;
     size_t counter = 0;

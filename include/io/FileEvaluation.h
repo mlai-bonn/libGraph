@@ -210,7 +210,7 @@ inline void FileEvaluation::clear() {
     values_summary.clear();
 }
 
-void FileEvaluation::save(const std::string &out_path, const std::string &eval_name, const std::string &extension,
+inline void FileEvaluation::save(const std::string &out_path, const std::string &eval_name, const std::string &extension,
                           bool summary, bool both, std::_Ios_Openmode mode) {
     this->out_path = out_path;
     this->name = eval_name;

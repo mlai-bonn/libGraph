@@ -145,7 +145,7 @@ private:
     void UpdateNodeParameters(NodeStruct &currentNode);
 };
 
-OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const GraphStruct & graph) : OuterplanarSubgraph(graph) {
+inline OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const GraphStruct & graph) : OuterplanarSubgraph(graph) {
     INDEX maxDegree = 0;
     graphNodes = std::vector<NodeStruct>(graph.nodes(), NodeStruct());
     for (int i = 0; i < graph.nodes(); ++i) {
@@ -156,7 +156,7 @@ OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const GraphStruct & graph) : Oute
     std::iota(neighborIds.begin(), neighborIds.end(), 0);
 }
 
-void OuterplanarSubgraphDFS::generate(GraphStruct& graphStruct, int seed, bool p) {
+inline void OuterplanarSubgraphDFS::generate(GraphStruct& graphStruct, int seed, bool p) {
     graphStruct.Reset(_graph.nodes());
     graphStruct.SetType(GraphType::OUTERPLANAR);
     std::mt19937_64 _gen(seed);
@@ -180,7 +180,7 @@ void OuterplanarSubgraphDFS::generate(GraphStruct& graphStruct, int seed, bool p
     }
 }
 
-void OuterplanarSubgraphDFS::get_next_node(GraphStruct& subgraph, std::mt19937_64 & gen) {
+inline void OuterplanarSubgraphDFS::get_next_node(GraphStruct& subgraph, std::mt19937_64 & gen) {
     //Current _node in the dfs
     NodeId currentNodeId = this->dfs_stack.back();
     dfs_stack.pop_back();
@@ -215,7 +215,7 @@ void OuterplanarSubgraphDFS::get_next_node(GraphStruct& subgraph, std::mt19937_6
 }
 
 
-void OuterplanarSubgraphDFS::GetCotreeEdges(NodeStruct& currentNode, std::mt19937_64& gen) {
+inline void OuterplanarSubgraphDFS::GetCotreeEdges(NodeStruct& currentNode, std::mt19937_64& gen) {
     //Traverse all neighbors of get_node
     //auto node = this->_graph->GetNI(currentNode.node_id);
     INDEX degree = this->_graph.degree(currentNode.node_id);
@@ -246,30 +246,30 @@ void OuterplanarSubgraphDFS::GetCotreeEdges(NodeStruct& currentNode, std::mt1993
     }
 }
 
-bool OuterplanarSubgraphDFS::CheckLeft(const NodeStruct &src,const NodeStruct &dst) {
+inline bool OuterplanarSubgraphDFS::CheckLeft(const NodeStruct &src,const NodeStruct &dst) {
     return !enclosingPointByLeftEdge(src, dst) && !crossesLeftDiagonal(dst);// || (dst.dfs_depth == src.last_spanned_root->dfs_depth - 1 && !current_left));
 }
 
-bool OuterplanarSubgraphDFS::CheckRight(const NodeStruct &src, const NodeStruct &dst) {
+inline bool OuterplanarSubgraphDFS::CheckRight(const NodeStruct &src, const NodeStruct &dst) {
     return !enclosingPointByRightEdge(src, dst) && !crossesRightDiagonal(dst);// || (dst.dfs_depth == src.last_spanned_root->dfs_depth - 1 && !current_right));
 }
 
-bool OuterplanarSubgraphDFS::crossesLeftDiagonal(const NodeStruct& dst) {
+inline bool OuterplanarSubgraphDFS::crossesLeftDiagonal(const NodeStruct& dst) {
     return !dst.nodeReachability.left();
 }
-bool OuterplanarSubgraphDFS::crossesRightDiagonal(const NodeStruct& dst) {
+inline bool OuterplanarSubgraphDFS::crossesRightDiagonal(const NodeStruct& dst) {
     return !dst.nodeReachability.right();
 }
 
-bool OuterplanarSubgraphDFS::enclosingPointByLeftEdge(const NodeStruct &src, const NodeStruct &dst) {
+inline bool OuterplanarSubgraphDFS::enclosingPointByLeftEdge(const NodeStruct &src, const NodeStruct &dst) {
     return dst < src.last_L;
 }
 
-bool OuterplanarSubgraphDFS::enclosingPointByRightEdge(const NodeStruct &src, const NodeStruct &dst) {
+inline bool OuterplanarSubgraphDFS::enclosingPointByRightEdge(const NodeStruct &src, const NodeStruct &dst) {
     return dst < src.last_R;
 }
 
-void OuterplanarSubgraphDFS::GetValidEdges(NodeStruct& currentNode, std::vector<DirectedEdgeStruct>& edges, Side side) {
+inline void OuterplanarSubgraphDFS::GetValidEdges(NodeStruct& currentNode, std::vector<DirectedEdgeStruct>& edges, Side side) {
     edges.clear();
     for (NodeId neighborId : this->neighborsToVisit) {
         NodeStruct &neighbor = this->graphNodes[neighborId];
@@ -285,7 +285,7 @@ void OuterplanarSubgraphDFS::GetValidEdges(NodeStruct& currentNode, std::vector<
     }
 }
 
-void OuterplanarSubgraphDFS::AddEdges(const std::vector<DirectedEdgeStruct>& edges, Side side) {
+inline void OuterplanarSubgraphDFS::AddEdges(const std::vector<DirectedEdgeStruct>& edges, Side side) {
     if (!edges.empty()) {
 //        if (side == Side::LEFT){
 //            left = true;
@@ -332,7 +332,7 @@ void OuterplanarSubgraphDFS::AddEdges(const std::vector<DirectedEdgeStruct>& edg
 
 
 
-void OuterplanarSubgraphDFS::reset() {
+inline void OuterplanarSubgraphDFS::reset() {
     for (int i = 0; i < this->_graph.nodes(); ++i) {
         this->graphNodes[i].reset();
     }
@@ -341,7 +341,7 @@ void OuterplanarSubgraphDFS::reset() {
     neighborsToVisit.clear();
 }
 
-OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const OuterplanarSubgraphDFS& other) :  OuterplanarSubgraph(other) {
+inline OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const OuterplanarSubgraphDFS& other) :  OuterplanarSubgraph(other) {
     reachableNodes = other.reachableNodes;
     graphNodes = other.graphNodes;
     dfs_root_node = other.dfs_root_node;
@@ -357,7 +357,7 @@ OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const OuterplanarSubgraphDFS& oth
     dfs_tree = other.dfs_tree;
 }
 
-void OuterplanarSubgraphDFS::UpdateNodeParameters(NodeStruct &currentNode) {
+inline void OuterplanarSubgraphDFS::UpdateNodeParameters(NodeStruct &currentNode) {
     if (print) {
         std::cout << " " << currentNode.dfs_parent->node_id << "-" << currentNode.node_id << " ";
     }
@@ -397,7 +397,7 @@ void OuterplanarSubgraphDFS::UpdateNodeParameters(NodeStruct &currentNode) {
     currentNode.dfs_depth = currentParent.dfs_depth + 1;
 }
 
-void OuterplanarSubgraphDFS::AddGraphEdges(GraphStruct& subgraph, const std::vector<DirectedEdgeStruct> &edges, Side side) {
+inline void OuterplanarSubgraphDFS::AddGraphEdges(GraphStruct& subgraph, const std::vector<DirectedEdgeStruct> &edges, Side side) {
     for (auto &edge: edges) {
         NodeStruct src = this->graphNodes[edge.src];
         NodeStruct dst = this->graphNodes[edge.dst];

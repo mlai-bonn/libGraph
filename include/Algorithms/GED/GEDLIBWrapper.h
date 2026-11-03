@@ -232,7 +232,7 @@ size_t ComputeGEDResults(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID> &
     return counter;
 }
 
-std::string GEDMethodToString(const ged::Options::GEDMethod method) {
+inline std::string GEDMethodToString(const ged::Options::GEDMethod method) {
     switch (method) {
 #ifdef GUROBI
         case ged::Options::GEDMethod::F1:
@@ -291,7 +291,7 @@ std::string GEDMethodToString(const ged::Options::GEDMethod method) {
     }
 }
 
-ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
+inline ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
 #ifdef GUROBI
     if (methodStr == "F1") return ged::Options::GEDMethod::F1;
     if (methodStr == "F2") return ged::Options::GEDMethod::F2;
@@ -323,7 +323,7 @@ ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
     return ged::Options::GEDMethod::BP_BEAM;
 }
 
-std::string EditCostsToString(const ged::Options::EditCosts costs) {
+inline std::string EditCostsToString(const ged::Options::EditCosts costs) {
     switch (costs) {
         case ged::Options::EditCosts::CHEM_1:
             return "CHEM_1";
@@ -348,7 +348,7 @@ std::string EditCostsToString(const ged::Options::EditCosts costs) {
     }
 }
 
-ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
+inline ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
     if (costsStr == "CHEM_1") return ged::Options::EditCosts::CHEM_1;
     if (costsStr == "CHEM_2") return ged::Options::EditCosts::CHEM_2;
     if (costsStr == "CMU") return ged::Options::EditCosts::CMU;
