@@ -14,7 +14,9 @@
 #include <fstream>
 #include <iostream>
 #include <cstddef>
+#include <atomic>
 #include <functional>
+#include <mutex>
 #include <limits>
 #include <sstream>
 #include <stdexcept>
@@ -25,6 +27,25 @@
 
 
 struct EdgeIterator;
+
+namespace libgraph_detail {
+/// An atomic flag that can be copied (a copied graph copies the state of its caches).
+struct CopyableFlag {
+    std::atomic<bool> value;
+    explicit CopyableFlag(bool v = true) noexcept : value(v) {}
+    CopyableFlag(const CopyableFlag& other) noexcept : value(other.value.load(std::memory_order_acquire)) {}
+    CopyableFlag& operator=(const CopyableFlag& other) noexcept {
+        value.store(other.value.load(std::memory_order_acquire), std::memory_order_release);
+        return *this;
+    }
+};
+
+/// Serialises the (rare) lazy rebuilds of the label index across all graphs.
+inline std::mutex& label_index_mutex() {
+    static std::mutex mutex;
+    return mutex;
+}
+} // namespace libgraph_detail
 
 /** Base class for graphs
  *
@@ -221,9 +242,21 @@ struct GraphStruct{
 
     virtual INDEX degree(NodeId nodeId) const;
 
-    virtual INDEX degree(NodeId nodeId, Label label);
+    // ---- label-aware queries (PLAN.md P-12) ----
+    // All of them take *raw* labels (the values in labels()). A label that no node of the graph has is
+    // valid and simply has no neighbors. Unlabeled graphs behave as if every node had label 0.
+    // The labelled adjacency behind them is built lazily on the first query after a change; the build is
+    // thread-safe, and BuildLabelIndex() builds it up front (e.g. before a parallel region).
 
-    virtual const std::vector<INDEX>& degreeByLabel(NodeId nodeId);
+    /// Number of neighbors of nodeId that have the given label.
+    virtual INDEX degree(NodeId nodeId, Label label) const;
+
+    /**
+     * Labelled degrees of nodeId, indexed by label *index* (see GetLabelIndex), size GetNumLabels()
+     * (size 1 for an unlabeled graph). For graphs with LABELED_DENSE storage the vector is assembled in a
+     * thread-local buffer and stays valid until the next degreeByLabel call of the same thread.
+     */
+    virtual const std::vector<INDEX>& degreeByLabel(NodeId nodeId) const;
 
     virtual const std::vector<Label>& labels() const;
 
@@ -235,7 +268,18 @@ struct GraphStruct{
 
     virtual NodeId neighbor(NodeId nodeId, INDEX neighborIdx) const;
 
-    virtual NodeId neighbor(NodeId nodeId, INDEX neighborIdx, Label label);
+    /// The neighborIdx-th neighbor (in id order) of nodeId that has the given label; throws std::out_of_range.
+    virtual NodeId neighbor(NodeId nodeId, INDEX neighborIdx, Label label) const;
+
+    /// No node has this label (returned by GetLabelIndex).
+    static constexpr INDEX NO_LABEL_INDEX = std::numeric_limits<INDEX>::max();
+    /// Index of a raw label among the graph's distinct labels (0 ... GetNumLabels()-1 in increasing label
+    /// order), or NO_LABEL_INDEX if no node has it. Unlabeled graphs: label 0 has index 0.
+    INDEX GetLabelIndex(Label label) const;
+    /// Raw label of a label index (inverse of GetLabelIndex); throws std::out_of_range.
+    Label GetLabelByIndex(INDEX index) const;
+    /// Builds the labelled adjacency now if it is out of date (it is otherwise built on the first query).
+    void BuildLabelIndex() const;
 
     virtual NodeId random_neighbor_in_range(NodeId nodeId, INDEX minIdx, std::mt19937_64& gen);
 
@@ -246,7 +290,17 @@ struct GraphStruct{
 
     //Static functions
     //compare the given labeled degree vector with the labeled degree vector of the node with Id:srcId of this _graph
-    bool isBigger(const std::vector<INDEX>& labeledDegree, NodeId nodeId);
+    /**
+     * True if node nodeId of this graph (the pattern) has, for some label, more neighbors with that label
+     * than node graphNode of graph. Labels are compared by their raw values, so the two graphs may have
+     * different label sets.
+     */
+    bool isBigger(const GraphStruct& graph, NodeId graphNode, NodeId nodeId) const;
+    /**
+     * Deprecated: labeledDegree must be indexed by *this* graph's label indices (see GetLabelIndex).
+     * Missing entries count as 0. Prefer isBigger(graph, graphNode, nodeId).
+     */
+    bool isBigger(const std::vector<INDEX>& labeledDegree, NodeId nodeId) const;
 
     // overload the << operator for printing the graph
     friend std::ostream& operator<<(std::ostream& os, const GraphStruct& graph) {
@@ -525,18 +579,7 @@ struct GraphStruct{
         if (_labels != rhs._labels){
             return false;
         }
-        if (labeledDegreeMap != rhs.labeledDegreeMap){
-            return false;
-        }
-        if (labeledDegreeVector != rhs.labeledDegreeVector){
-            return false;
-        }
-        if (labeledVectorGraph != rhs.labeledVectorGraph){
-            return false;
-        }
-        if (labeledMapGraph != rhs.labeledMapGraph){
-            return false;
-        }
+        // the labelled adjacency is a cache derived from _graph and _labels, so it is not compared
         return true;
     }
 
@@ -563,7 +606,8 @@ public:
     //Get get_neighbors by []
     const Nodes& operator[](const NodeId nodeId){return _graph[nodeId];};
     void sortNeighborIds();
-    bool has_neighbor_label(NodeId nodeId, Label label);
+    /// True if nodeId has at least one neighbor with the given (raw) label.
+    bool has_neighbor_label(NodeId nodeId, Label label) const;
 
     bool comp_degree(NodeId i, NodeId j) const{
         return this->degree(i) < this->degree(j);
@@ -599,10 +643,22 @@ protected:
     //for labels
     Labels _labels = Labels();
     std::set<Label> _labelSet;
-    std::vector<std::unordered_map<Label, INDEX>> labeledDegreeMap{};
-    std::vector<std::vector<INDEX>> labeledDegreeVector{};
-    std::vector<std::vector<Nodes>> labeledVectorGraph{};
-    std::vector<std::unordered_map<Label, Nodes>> labeledMapGraph{};
+    // Labelled adjacency (lazy cache, rebuilt by build_label_index when _label_index_dirty is set).
+    // Keys/indices are label *indices* (see GetLabelIndex). LABELED_SPARSE uses the vectors,
+    // LABELED_DENSE (10 or more labels) the maps.
+    mutable std::vector<std::unordered_map<Label, INDEX>> labeledDegreeMap{};
+    mutable std::vector<std::vector<INDEX>> labeledDegreeVector{};
+    mutable std::vector<std::vector<Nodes>> labeledVectorGraph{};
+    mutable std::vector<std::unordered_map<Label, Nodes>> labeledMapGraph{};
+    mutable libgraph_detail::CopyableFlag _label_index_dirty{true};
+
+    void mark_label_index_dirty() { this->_label_index_dirty.value.store(true, std::memory_order_release); }
+    void ensure_label_index() const {
+        if (this->_label_index_dirty.value.load(std::memory_order_acquire)) {
+            this->build_label_index();
+        }
+    }
+    void build_label_index() const;
 
     // protected functions
 
@@ -647,6 +703,7 @@ protected:
     void invalidate_derived() {
         this->_checked_connected = false;
         this->_is_connected = false;
+        this->mark_label_index_dirty();
     }
 
     /// Throws std::out_of_range unless node < nodes().
@@ -717,11 +774,8 @@ inline void GraphStruct::update_graph_struct() {
 /// Initialize labeled _graph using the label type
 /// \param label
 inline void GraphStruct::update_node_label_information() {
-    // rebuild from scratch (the structures used to be appended to on every call)
-    this->labeledMapGraph.clear();
-    this->labeledDegreeMap.clear();
-    this->labeledVectorGraph.clear();
-    this->labeledDegreeVector.clear();
+    // the label maps are kept up to date here; the labelled adjacency is rebuilt lazily (build_label_index)
+    this->mark_label_index_dirty();
     // invariant: _labels is either empty (unlabeled graph) or has one entry per node
     if (this->_labels.empty()) {
         this->labelType = LABEL_TYPE::UNLABELED;
@@ -736,56 +790,66 @@ inline void GraphStruct::update_node_label_information() {
     this->labelMap = GraphFunctions::GetGraphLabelMap(_labels);
     this->labelFrequencyMap = GraphFunctions::GetLabelFrequency(labelMap);
     this->labelMappingPair = GraphFunctions::GetLabelMappingPair(_labels);
-    this->_labelSet = std::set<Label>{};
-    for (auto const& label : _labels) {
-        this->_labelSet.insert(label);
+    this->_labelSet = std::set<Label>(_labels.begin(), _labels.end());
+    // If there are 10 or more labels use the dense representation (maps), otherwise the sparse one (vectors)
+    this->labelType = GetNumLabels() >= 10 ? LABEL_TYPE::LABELED_DENSE : LABEL_TYPE::LABELED_SPARSE;
+}
+
+inline void GraphStruct::build_label_index() const {
+    std::lock_guard<std::mutex> lock(libgraph_detail::label_index_mutex());
+    if (!this->_label_index_dirty.value.load(std::memory_order_acquire)) {
+        return; // another thread built it meanwhile
     }
-    // Map original label to new label
-    //this->labelMappingPair.first = std::unordered_map<Label, Label>();
-    //for (Label label = 0; label < this->_labels.size(); ++label) {}
-    // map new label to original label
-    //this->labelMappingPair.second = std::unordered_map<Label, Label>();
-    //for (auto const& [label, index] : this->labelMap) {
-    //    this->labelMappingPair.second[index] = label;
-    //}
-
-
-    // If there are more than 10 labels use dense representation otherwise sparse (map vs vector)
-    if (GetNumLabels() >= 10){
-        labelType = LABEL_TYPE::LABELED_DENSE;
+    this->labeledMapGraph.clear();
+    this->labeledDegreeMap.clear();
+    this->labeledVectorGraph.clear();
+    this->labeledDegreeVector.clear();
+    if (this->labelType == LABEL_TYPE::LABELED_DENSE) {
         this->labeledMapGraph.assign(nodes(), std::unordered_map<Label, Nodes>{});
         this->labeledDegreeMap.assign(nodes(), std::unordered_map<Label, INDEX>{});
-    }
-    else{
-        labelType = LABEL_TYPE::LABELED_SPARSE;
-        this->labeledVectorGraph.assign(nodes(), std::vector<std::vector<INDEX>>(GetNumLabels()));
+    } else if (this->labelType == LABEL_TYPE::LABELED_SPARSE) {
+        this->labeledVectorGraph.assign(nodes(), std::vector<Nodes>(GetNumLabels()));
         this->labeledDegreeVector.assign(nodes(), std::vector<INDEX>(GetNumLabels(), 0));
     }
-
-    //set labels of neighbor Nodes
-    for (NodeId Id = 0; Id < nodes(); ++Id) {
-        for (NodeId neighborId: _graph[Id]) {
-            //Create labeled _graph
-            if (labelType == LABEL_TYPE::LABELED_DENSE) {
-                Label NodeLabel = _labels[neighborId];
-                if (this->labeledMapGraph[Id].find(NodeLabel)== this->labeledMapGraph[Id].end()) {
-                    Nodes newNodes = Nodes();
-                    newNodes.push_back(neighborId);
-                    this->labeledMapGraph[Id][NodeLabel] = newNodes;
-                    this->labeledDegreeMap[Id][NodeLabel] = 1;
+    if (this->labelType != LABEL_TYPE::UNLABELED) {
+        for (NodeId id = 0; id < nodes(); ++id) {
+            // the rows are sorted, so every per-label list is sorted as well
+            for (const NodeId neighborId : _graph[id]) {
+                const Label index = this->labelMappingPair.first.at(_labels[neighborId]);
+                if (this->labelType == LABEL_TYPE::LABELED_DENSE) {
+                    this->labeledMapGraph[id][index].emplace_back(neighborId);
+                    ++this->labeledDegreeMap[id][index];
                 } else {
-                    this->labeledMapGraph[Id][NodeLabel].emplace_back(neighborId);
-                    ++this->labeledDegreeMap[Id][NodeLabel];
+                    this->labeledVectorGraph[id][index].emplace_back(neighborId);
+                    ++this->labeledDegreeVector[id][index];
                 }
-            } else if (labelType == LABEL_TYPE::LABELED_SPARSE) {
-                Label NodeLabel = _labels[neighborId];
-                // Map node label to id using the label map
-                Label MappedNodeLabel = this->labelMappingPair.first[NodeLabel];
-                this->labeledVectorGraph[Id][MappedNodeLabel].emplace_back(neighborId);
-                ++this->labeledDegreeVector[Id][MappedNodeLabel];
             }
         }
     }
+    this->_label_index_dirty.value.store(false, std::memory_order_release);
+}
+
+inline void GraphStruct::BuildLabelIndex() const {
+    this->ensure_label_index();
+}
+
+inline INDEX GraphStruct::GetLabelIndex(const Label label) const {
+    if (this->labelType == LABEL_TYPE::UNLABELED) {
+        return label == 0 ? 0 : NO_LABEL_INDEX;
+    }
+    const auto it = this->labelMappingPair.first.find(label);
+    return it == this->labelMappingPair.first.end() ? NO_LABEL_INDEX : it->second;
+}
+
+inline Label GraphStruct::GetLabelByIndex(const INDEX index) const {
+    if (this->labelType == LABEL_TYPE::UNLABELED) {
+        if (index == 0) {
+            return 0;
+        }
+    } else if (const auto it = this->labelMappingPair.second.find(index); it != this->labelMappingPair.second.end()) {
+        return it->second;
+    }
+    throw std::out_of_range("GetLabelByIndex: label index " + std::to_string(index) + " does not exist");
 }
 
 /// Get the degree of a _graph node
@@ -963,26 +1027,44 @@ inline NodeId GraphStruct::neighbor(NodeId nodeId, INDEX neighborIdx) const {
 /// \param neighborIdx
 /// \param label
 /// \return
-inline NodeId GraphStruct::neighbor(NodeId nodeId, INDEX neighborIdx, Label label) {
-    if (labelType == LABEL_TYPE::UNLABELED){
-        return neighbor(nodeId, neighborIdx);
+inline NodeId GraphStruct::neighbor(NodeId nodeId, INDEX neighborIdx, Label label) const {
+    check_node(nodeId, "neighbor");
+    if (neighborIdx < this->degree(nodeId, label)) {
+        if (labelType == LABEL_TYPE::UNLABELED) {
+            return neighbor(nodeId, neighborIdx);
+        }
+        this->ensure_label_index();
+        const INDEX index = this->GetLabelIndex(label);
+        if (labelType == LABEL_TYPE::LABELED_SPARSE) {
+            return this->labeledVectorGraph[nodeId][index][neighborIdx];
+        }
+        return this->labeledMapGraph[nodeId].find(index)->second[neighborIdx];
     }
-    else if (labelType == LABEL_TYPE::LABELED_SPARSE){
-        return this->labeledVectorGraph[nodeId][label][neighborIdx];
+    throw std::out_of_range("neighbor: node " + std::to_string(nodeId) + " has fewer than " + std::to_string(neighborIdx + 1) +
+                            " neighbors with label " + std::to_string(label));
+}
+
+/// Compare the labelled degrees of node nodeId (pattern) with those of node graphNode of graph
+inline bool GraphStruct::isBigger(const GraphStruct& graph, const NodeId graphNode, const NodeId nodeId) const {
+    if (this->labelType == LABEL_TYPE::UNLABELED) {
+        return this->degree(nodeId) > graph.degree(graphNode);
     }
-    else if(labelType == LABEL_TYPE::LABELED_DENSE){
-        return this->labeledMapGraph[nodeId][label][neighborIdx];
+    this->ensure_label_index();
+    for (INDEX index = 0; index < this->GetNumLabels(); ++index) {
+        const Label label = this->GetLabelByIndex(index);
+        if (this->degree(nodeId, label) > graph.degree(graphNode, label)) {
+            return true;
+        }
     }
-    return -1;
+    return false;
 }
 
 /// Compare the labeled degrees of _graph node with given labeled degrees
-/// \param labeledDegree
-/// \param nodeId
-/// \return
-inline bool GraphStruct::isBigger(const std::vector<INDEX>& labeledDegree, NodeId nodeId) {
-    for (Label label = 0; label < labeledDegree.size(); ++label) {
-        if (labeledDegreeVector[nodeId][label] > labeledDegree[label]){
+inline bool GraphStruct::isBigger(const std::vector<INDEX>& labeledDegree, NodeId nodeId) const {
+    const std::vector<INDEX>& own = this->degreeByLabel(nodeId);
+    for (INDEX index = 0; index < own.size(); ++index) {
+        const INDEX other = index < labeledDegree.size() ? labeledDegree[index] : 0;
+        if (own[index] > other) {
             return true;
         }
     }
@@ -997,37 +1079,50 @@ inline void GraphStruct::sortNeighborIds() {
     for (auto& [label, nodes1] : this->labelMap){
         std::sort(nodes1.begin(), nodes1.end());
     }
-    for (std::unordered_map<Label, Nodes>& nodeLabelMap : this->labeledMapGraph){
-        for (auto& [label, nodes1] : nodeLabelMap) {
-            std::sort(nodes1.begin(), nodes1.end());
-        }
-    }
-    for(std::vector<Nodes>& nodeLabelVector : this->labeledVectorGraph){
-        for(Nodes& nodes1 : nodeLabelVector){
-            std::sort(nodes1.begin(), nodes1.end());
-        }
-    }
+    // the labelled adjacency is rebuilt from the sorted rows
+    this->invalidate_derived();
 }
 
 /// Get labeled degree of specific node (all neighbors with specific label)
 /// \param nodeId
 /// \param label
 /// \return
-inline INDEX GraphStruct::degree(NodeId nodeId, Label label) {
-    if (labelType == LABEL_TYPE::LABELED_DENSE){
-        return this->labeledDegreeMap[nodeId][label];
+inline INDEX GraphStruct::degree(NodeId nodeId, Label label) const {
+    check_node(nodeId, "degree");
+    if (labelType == LABEL_TYPE::UNLABELED) {
+        return label == 0 ? this->degree(nodeId) : 0;
     }
-    else if (labelType == LABEL_TYPE::LABELED_SPARSE){
-        return this->labeledDegreeVector[nodeId][label];
+    const INDEX index = this->GetLabelIndex(label);
+    if (index == NO_LABEL_INDEX) {
+        return 0;
     }
-    return -1;
+    this->ensure_label_index();
+    if (labelType == LABEL_TYPE::LABELED_SPARSE) {
+        return this->labeledDegreeVector[nodeId][index];
+    }
+    const auto& degrees = this->labeledDegreeMap[nodeId];
+    const auto it = degrees.find(index);
+    return it == degrees.end() ? 0 : it->second;
 }
 
-/// Get degrees of a node specified by labels of the neighbors
-/// \param nodeId
-/// \return
-inline const std::vector<INDEX> &GraphStruct::degreeByLabel(NodeId nodeId) {
-    return this->labeledDegreeVector[nodeId];
+/// Get degrees of a node specified by labels of the neighbors (indexed by label index)
+inline const std::vector<INDEX> &GraphStruct::degreeByLabel(NodeId nodeId) const {
+    check_node(nodeId, "degreeByLabel");
+    if (labelType == LABEL_TYPE::LABELED_SPARSE) {
+        this->ensure_label_index();
+        return this->labeledDegreeVector[nodeId];
+    }
+    thread_local std::vector<INDEX> buffer;
+    if (labelType == LABEL_TYPE::UNLABELED) {
+        buffer.assign(1, this->degree(nodeId));
+        return buffer;
+    }
+    this->ensure_label_index();
+    buffer.assign(this->GetNumLabels(), 0);
+    for (const auto& [index, count] : this->labeledDegreeMap[nodeId]) {
+        buffer[index] = count;
+    }
+    return buffer;
 }
 
 
@@ -1035,14 +1130,9 @@ inline const std::vector<INDEX> &GraphStruct::degreeByLabel(NodeId nodeId) {
 /// \param nodeId
 /// \param label
 /// \return
-inline bool GraphStruct::has_neighbor_label(NodeId nodeId, Label label) {
-    if (labelType == LABEL_TYPE::LABELED_SPARSE){
-        return this->labeledVectorGraph[nodeId].size() > label;
-    }
-    else if(labelType == LABEL_TYPE::LABELED_DENSE){
-        return this->labeledMapGraph[nodeId].find(label) != this->labeledMapGraph[nodeId].end();
-    }
-    return false;
+inline bool GraphStruct::has_neighbor_label(NodeId nodeId, Label label) const {
+    // used to test whether `label` was a valid index, not whether such a neighbor exists (C1-06)
+    return this->degree(nodeId, label) > 0;
 }
 
 /// Get a random neighbor among the neighbors at positions minIdx ... degree-1

@@ -5,6 +5,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -273,4 +274,146 @@ TEST(CoreNeighbors, RandomNeighborOrderIsAPermutationAndKeepsRowsSorted) {
     std::mt19937_64 gen(0);
     EXPECT_THROW(isolated.random_neighbor_in_range(0, 0, gen), std::out_of_range); // degree 0 used to underflow
     EXPECT_EQ(isolated.beginN(0, &gen), isolated.endN(0));
+}
+
+// ---------------------------------------------------------------- P-12 / P-11 stage 2: label-aware queries
+
+namespace {
+GraphStruct RandomLabeledGraph(INDEX n, INDEX m, const Labels& label_values, unsigned seed) {
+    std::mt19937_64 gen(seed);
+    Labels labels(n);
+    for (auto& l : labels) {
+        l = label_values[std::uniform_int_distribution<size_t>(0, label_values.size() - 1)(gen)];
+    }
+    GraphStruct g("random", n, labels);
+    while (g.edges() < m) {
+        const NodeId u = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+        const NodeId v = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+        if (u != v) {
+            g.AddEdge(u, v);
+        }
+    }
+    return g;
+}
+
+void ExpectLabeledQueriesMatchBruteForce(const GraphStruct& g, const Labels& label_values) {
+    for (NodeId v = 0; v < g.nodes(); ++v) {
+        for (const Label label : label_values) {
+            Nodes expected;
+            for (const NodeId w : g.get_neighbors(v)) {
+                if (g.label(w) == label) {
+                    expected.push_back(w);
+                }
+            }
+            ASSERT_EQ(g.degree(v, label), expected.size()) << "node " << v << " label " << label;
+            ASSERT_EQ(g.has_neighbor_label(v, label), !expected.empty());
+            for (INDEX i = 0; i < expected.size(); ++i) {
+                ASSERT_EQ(g.neighbor(v, i, label), expected[i]);
+            }
+            EXPECT_THROW(g.neighbor(v, expected.size(), label), std::out_of_range);
+            const INDEX index = g.GetLabelIndex(label);
+            ASSERT_NE(index, GraphStruct::NO_LABEL_INDEX);
+            ASSERT_EQ(g.GetLabelByIndex(index), label);
+            ASSERT_EQ(g.degreeByLabel(v).at(index), expected.size());
+        }
+        // a label no node has
+        ASSERT_EQ(g.degree(v, 1000), 0);
+        ASSERT_FALSE(g.has_neighbor_label(v, 1000));
+    }
+}
+}
+
+TEST(CoreLabelQueries, SparseCompactLabels) {
+    const Labels values{0, 1, 2};
+    const GraphStruct g = RandomLabeledGraph(40, 120, values, 1);
+    EXPECT_EQ(g.labelType, LABEL_TYPE::LABELED_SPARSE);
+    ExpectLabeledQueriesMatchBruteForce(g, values);
+}
+
+TEST(CoreLabelQueries, SparseRawLabels) {
+    // raw labels used to index the storage directly (C1-05): degree(n, 9) was out of bounds
+    const Labels values{5, 7, 9};
+    const GraphStruct g = RandomLabeledGraph(40, 120, values, 2);
+    ExpectLabeledQueriesMatchBruteForce(g, values);
+}
+
+TEST(CoreLabelQueries, DenseLabels) {
+    // ten or more labels: the vector API used to read out of bounds (C1-04)
+    Labels values;
+    for (Label l = 0; l < 14; ++l) {
+        values.push_back(3 * l + 1);
+    }
+    const GraphStruct g = RandomLabeledGraph(60, 300, values, 3);
+    EXPECT_EQ(g.labelType, LABEL_TYPE::LABELED_DENSE);
+    ExpectLabeledQueriesMatchBruteForce(g, values);
+}
+
+TEST(CoreLabelQueries, UnlabeledGraphActsAsLabelZero) {
+    GraphStruct g = SimplePatterns::StarGraph(4);
+    EXPECT_EQ(g.degree(0, 0), 3);
+    EXPECT_EQ(g.degree(0, 1), 0);
+    EXPECT_EQ(g.neighbor(0, 2, 0), 3);
+    EXPECT_EQ(g.degreeByLabel(0), std::vector<INDEX>({3}));
+}
+
+TEST(CoreLabelQueries, IndexFollowsEdgeAndNodeChanges) {
+    GraphStruct g("g", 3, {4, 5, 4});
+    g.AddEdge(0, 1);
+    EXPECT_EQ(g.degree(1, 4), 1);
+    g.AddEdge(1, 2); // the labelled adjacency used to ignore AddEdge/RemoveEdge
+    EXPECT_EQ(g.degree(1, 4), 2);
+    g.RemoveEdge(0, 1);
+    EXPECT_EQ(g.degree(1, 4), 1);
+    g.RelabelNode(2, 5);
+    EXPECT_EQ(g.degree(1, 4), 0);
+    EXPECT_EQ(g.degree(1, 5), 1);
+    g.AddNode(4);
+    g.AddEdge(3, 1);
+    EXPECT_EQ(g.degree(1, 4), 1);
+    EXPECT_EQ(g.neighbor(1, 0, 4), 3);
+}
+
+TEST(CoreLabelQueries, EqualityIgnoresTheCache) {
+    GraphStruct a("g", 3, {1, 2, 1});
+    a.AddEdge(0, 1);
+    GraphStruct b = a;
+    EXPECT_EQ(a.degree(0, 2), 1); // builds a's cache only
+    EXPECT_TRUE(a == b);
+}
+
+TEST(CoreLabelQueries, IsBiggerComparesRawLabels) {
+    // pattern: center with two neighbors of label 7; graph node with one 7 and two 3
+    GraphStruct pattern("p", 3, {1, 7, 7});
+    pattern.AddEdge(0, 1);
+    pattern.AddEdge(0, 2);
+    GraphStruct graph("g", 4, {1, 7, 3, 3});
+    graph.AddEdge(0, 1);
+    graph.AddEdge(0, 2);
+    graph.AddEdge(0, 3);
+    EXPECT_TRUE(pattern.isBigger(graph, 0, 0));
+    graph.RelabelNode(2, 7);
+    EXPECT_FALSE(pattern.isBigger(graph, 0, 0));
+    EXPECT_FALSE(pattern.isBigger(pattern.degreeByLabel(0), 0));
+}
+
+TEST(CoreLabelQueries, ConcurrentFirstQueriesAreSafe) {
+    const Labels values{2, 4, 6, 8};
+    GraphStruct g = RandomLabeledGraph(200, 800, values, 4);
+    std::vector<INDEX> totals(4, 0);
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 4; ++t) {
+        threads.emplace_back([&g, &totals, &values, t] {
+            for (NodeId v = 0; v < g.nodes(); ++v) {
+                for (const Label l : values) {
+                    totals[t] += g.degree(v, l);
+                }
+            }
+        });
+    }
+    for (auto& thread : threads) {
+        thread.join();
+    }
+    for (int t = 0; t < 4; ++t) {
+        EXPECT_EQ(totals[t], 2 * g.edges());
+    }
 }
