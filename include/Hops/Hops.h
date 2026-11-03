@@ -146,7 +146,7 @@ private:
     bool LabeledEmbeddings(unsigned int id, long double& accumulatedMean, long double& accumulatedDeviation, UInt64& zeroIterations, RunProps& runProps);
     bool UnlabeledGraphEditDistance(unsigned int id, unsigned int &currentEditDistance, RunProps &runProps);
     bool LabeledGraphEditDistance(unsigned int id, unsigned int& currentEditDistance, RunProps &runProps);
-    /// label: the graph's label index (see GraphLabelIndex), only used in labelled runs
+    /// label: the raw label of the neighbours to pick (core label API), only used in labelled runs
     bool PickRandomNeighbors(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, const Nodes& currentNodeNeighbors, unsigned int& possibleNeighbors, const Nodes &orderNodes, RunProps& runProps, Label label = 0) const;
     bool FindEmbedding(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, unsigned int& numberOfEmbeddedNodes, unsigned int &numberOfEmbeddedEdges, const Nodes &orderNodes, RunProps& runProps, Label label = 0) const;
     bool CheckValidGraphEmbedding(const Nodes& nodes, const RunProps& runProps) const;
@@ -157,28 +157,8 @@ private:
     void EvaluateResult(int approximatedGED, HOPS_TYPE hopsType = HOPS_TYPE::ESTIMATION);
     void SaveIfRequested(HOPS_TYPE hopsType);
 
-    // P-12 (Hops side): labelled queries go through these, with the pattern's ORIGINAL labels translated into the
-    // graph's label index: LABELED_SPARSE stores the per-node label vectors by the mapped label
-    // (labelMappingPair.first), LABELED_DENSE by the original label. Labels the graph does not have are reported
-    // as absent instead of being used as an index (C5-11).
-    /// the graph's index for an original label; false if the graph has no node with that label
-    bool GraphLabelIndex(Label label, Label& index) const;
-    /// the number of neighbours of node with the label of the given graph label index
-    INDEX GraphLabeledDegree(NodeId node, Label index) const;
-    /// false if the pattern node has more neighbours of some label than the graph node (replaces isBigger, which
-    /// compared the pattern's mapped labels with the graph's)
-    bool LabeledDegreesFit(NodeId patternNode, NodeId graphNode) const;
-
-    struct LabelGroup {
-        Label graphLabel = 0;   // the graph's label index (valid if inGraph)
-        bool inGraph = false;   // the graph has nodes with this label
-        Nodes nodes;            // the children of one BFSOrder entry with this label
-    };
-    struct LabeledDegree {
-        Label graphLabel = 0;
-        bool inGraph = false;
-        INDEX count = 0;        // number of pattern neighbours with this label
-    };
+    // P-12: labelled queries use the core label API with RAW labels (degree(n, label), neighbor(n, i, label),
+    // isBigger(graph, graphNode, patternNode)); labels a graph does not have give degree 0.
 
     GraphData<GraphStruct> graphs;
     GraphStruct* currentGraph = nullptr;
@@ -189,10 +169,6 @@ private:
     DGraphStruct spanningTree;
     INDEX spanningTreeRootNode = std::numeric_limits<INDEX>::max();
     RootedPattern rootedPattern;
-    /// labelled runs: for every BFSOrder entry its children grouped by label (from the pattern's own labels)
-    std::vector<std::vector<LabelGroup>> labelGroups;
-    /// labelled runs: per pattern node its labelled degree
-    std::vector<std::vector<LabeledDegree>> patternLabeledDegrees;
     Nodes possibleGraphImagesOfPatternRoot;
     std::uniform_int_distribution<NodeId> initialImageDistribution;
     UInt64 logValueMultiplier = 100000000;
@@ -281,47 +257,6 @@ public:
                    std::vector<long double> &snapShotEstimation, RunProps &runProps, unsigned int Id);
 };
 
-
-inline bool Hops::GraphLabelIndex(const Label label, Label& index) const {
-    if (this->currentGraph->labelType == LABEL_TYPE::LABELED_SPARSE) {
-        const auto it = this->currentGraph->labelMappingPair.first.find(label);
-        if (it == this->currentGraph->labelMappingPair.first.end()) {
-            return false;
-        }
-        index = it->second;
-        return true;
-    }
-    if (this->currentGraph->labelType == LABEL_TYPE::LABELED_DENSE) {
-        if (this->currentGraph->labelMap.find(label) == this->currentGraph->labelMap.end()) {
-            return false;
-        }
-        index = label;
-        return true;
-    }
-    index = label;
-    return true;
-}
-
-inline INDEX Hops::GraphLabeledDegree(const NodeId node, const Label index) const {
-    if (this->currentGraph->labelType == LABEL_TYPE::LABELED_SPARSE) {
-        return this->currentGraph->degree(node, index);
-    }
-    if (this->currentGraph->labelType == LABEL_TYPE::LABELED_DENSE) {
-        // degree(node, label) uses operator[] on the dense map: only ask for labels the node has (no insertion,
-        // which would also be a data race between the threads)
-        return this->currentGraph->has_neighbor_label(node, index) ? this->currentGraph->degree(node, index) : 0;
-    }
-    return this->currentGraph->degree(node);
-}
-
-inline bool Hops::LabeledDegreesFit(const NodeId patternNode, const NodeId graphNode) const {
-    for (const LabeledDegree& entry : this->patternLabeledDegrees[patternNode]) {
-        if (!entry.inGraph || GraphLabeledDegree(graphNode, entry.graphLabel) < entry.count) {
-            return false;
-        }
-    }
-    return true;
-}
 
 inline NodeId Hops::getRootNodeByCondition(ROOT_NODE_CONDITION condition, std::mt19937_64& gen){
     NodeId rootNodeId = 0;
@@ -446,32 +381,9 @@ inline LABEL_TYPE Hops::PatternPreprocessing(const DGraphStruct & spanTree, int 
         }
     }
 
-    this->labelGroups.clear();
-    this->patternLabeledDegrees.clear();
-    if (labelType != LABEL_TYPE::UNLABELED) {
-        for (const auto& children_by_label : this->rootedPattern.BFSOrderLabelMap) {
-            this->labelGroups.emplace_back();
-            for (const auto& [label, nodes] : children_by_label) {
-                LabelGroup group;
-                group.inGraph = GraphLabelIndex(label, group.graphLabel);
-                group.nodes = nodes;
-                this->labelGroups.back().push_back(std::move(group));
-            }
-        }
-        this->patternLabeledDegrees.assign(this->currentPattern->nodes(), {});
-        for (NodeId node = 0; node < this->currentPattern->nodes(); ++node) {
-            std::map<Label, INDEX> counts;
-            for (const NodeId neighbor : this->currentPattern->get_neighbors(node)) {
-                ++counts[this->currentPattern->label(neighbor)];
-            }
-            for (const auto& [label, count] : counts) {
-                LabeledDegree entry;
-                entry.inGraph = GraphLabelIndex(label, entry.graphLabel);
-                entry.count = count;
-                this->patternLabeledDegrees[node].push_back(entry);
-            }
-        }
-    }
+    // the lazily built label indices are built here, before any parallel region
+    this->currentGraph->BuildLabelIndex();
+    this->currentPattern->BuildLabelIndex();
 
     //Define possible root node mappings (using the degree of the root node)
     this->possibleGraphImagesOfPatternRoot.clear();
@@ -487,7 +399,7 @@ inline LABEL_TYPE Hops::PatternPreprocessing(const DGraphStruct & spanTree, int 
         const auto it = this->currentGraph->labelMap.find(this->currentPattern->label(PatternRootNode));
         if (it != this->currentGraph->labelMap.end()) {
             for (const NodeId i : it->second) {
-                if (LabeledDegreesFit(PatternRootNode, i)) {
+                if (!this->currentPattern->isBigger(*this->currentGraph, i, PatternRootNode)) {
                     this->possibleGraphImagesOfPatternRoot.emplace_back(i);
                 }
             }
@@ -565,10 +477,6 @@ inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParam
     //Preprocess the _graph information, i.e. precompute the possible combination values by considering the max degree in the _graph
     if (this->currentGraph != &graphs[graphId]) {
         this->currentGraph = &graphs[graphId];
-        // The labelled adjacency is only rebuilt on node changes (not by AddEdge/RemoveEdge, core P-11), so a
-        // graph built node-first and then edge by edge has empty labelled neighbour lists. Hops owns its copy of
-        // the graphs: rebuild the label index once per graph.
-        this->currentGraph->InitLabels();
         this->currentGraphMaxDegree = this->currentGraph->maxDegree;
         //Recalculate the precomputed log values
         this->preComputedLogValues = std::vector<UInt64>(this->currentGraphMaxDegree + 1, 0);
@@ -1094,12 +1002,12 @@ inline bool Hops::LabeledEmbeddings(unsigned int id, long double& accumulatedMea
         PatternParentNode = this->rootedPattern.BFSOrder[i].first;
         GraphImageOfPatternParentNode = runProps.treeGraphMap[this->rootedPattern.GetBFSOrderIndexByNodeId(PatternParentNode)];
         const Nodes & neighbors = this->currentGraph->get_neighbors(GraphImageOfPatternParentNode);
-        if (!LabeledDegreesFit(PatternParentNode, GraphImageOfPatternParentNode)) {
+        if (this->currentPattern->isBigger(*this->currentGraph, GraphImageOfPatternParentNode, PatternParentNode)) {
             return zero();
         }
-        for (const LabelGroup& group : this->labelGroups[i]) {
-            SourceSize = static_cast<unsigned int>(group.nodes.size());
-            TargetSize = group.inGraph ? static_cast<unsigned int>(GraphLabeledDegree(GraphImageOfPatternParentNode, group.graphLabel)) : 0;
+        for (const auto& [CurrentLabel, currentNodes] : this->rootedPattern.BFSOrderLabelMap[i]) {
+            SourceSize = static_cast<unsigned int>(currentNodes.size());
+            TargetSize = static_cast<unsigned int>(this->currentGraph->degree(GraphImageOfPatternParentNode, CurrentLabel));
             if (SourceSize > TargetSize) {
                 return zero();
             }
@@ -1107,8 +1015,8 @@ inline bool Hops::LabeledEmbeddings(unsigned int id, long double& accumulatedMea
             //Do the embedding
             if(!PickRandomNeighbors(id, SourceSize, TargetSize,
                                     GraphImageOfPatternParentNode, neighbors,
-                                    PossibleNeighborsSize, group.nodes, runProps,
-                                    group.graphLabel)){
+                                    PossibleNeighborsSize, currentNodes, runProps,
+                                    CurrentLabel)){
                 return zero();
             }
 
@@ -1139,14 +1047,14 @@ inline bool Hops::LabeledGraphEditDistance(unsigned int id, unsigned int &curren
     for (size_t i = 0; i < this->rootedPattern.BFSOrder.size(); ++i) {
         PatternParentNode = this->rootedPattern.BFSOrder[i].first;
         GraphImageOfPatternParentNode = runProps.treeGraphMap[this->rootedPattern.GetBFSOrderIndexByNodeId(PatternParentNode)];
-        for (const LabelGroup& group : this->labelGroups[i]) {
-            SourceSize = static_cast<unsigned int>(group.nodes.size());
-            TargetSize = group.inGraph ? static_cast<unsigned int>(GraphLabeledDegree(GraphImageOfPatternParentNode, group.graphLabel)) : 0;
+        for (const auto& [CurrentLabel, currentNodes] : this->rootedPattern.BFSOrderLabelMap[i]) {
+            SourceSize = static_cast<unsigned int>(currentNodes.size());
+            TargetSize = static_cast<unsigned int>(this->currentGraph->degree(GraphImageOfPatternParentNode, CurrentLabel));
             //Do the embedding
             //Check if there is valid neighbor mapping
             if (!Hops::FindEmbedding(id, SourceSize, TargetSize, GraphImageOfPatternParentNode, embeddedNodes,
-                                     embeddedEdges, group.nodes, runProps, group.graphLabel)) {
-                Hops::CheckValidGraphEmbedding(group.nodes, embeddedEdges, runProps);
+                                     embeddedEdges, currentNodes, runProps, CurrentLabel)) {
+                Hops::CheckValidGraphEmbedding(currentNodes, embeddedEdges, runProps);
                 Error -= (embeddedNodes + embeddedEdges);
                 currentEditDistance = std::min(currentEditDistance, Error);
                 return false;
@@ -1277,16 +1185,12 @@ inline bool Hops::CheckValidGraphEmbedding(const Nodes &nodes, const RunProps& r
                 const Nodes &sourceNeighbors = this->currentGraph->get_neighbors(sourceId);
                 const Nodes &targetNeighbors = this->currentGraph->get_neighbors(targetId);
 
-                // a linear search on the shorter list: binary_search needs sorted adjacency rows, which the core
-                // does not guarantee yet (K7, P-26)
-                if (sourceNeighbors.size() <= targetNeighbors.size()) {
-                    if (std::find(sourceNeighbors.begin(), sourceNeighbors.end(), targetId) == sourceNeighbors.end()) {
-                        return false;
-                    }
-                } else {
-                    if (std::find(targetNeighbors.begin(), targetNeighbors.end(), sourceId) == targetNeighbors.end()) {
-                        return false;
-                    }
+                // C5-19: binary search on the shorter row (the core keeps every adjacency row sorted, K7)
+                const bool present = sourceNeighbors.size() <= targetNeighbors.size()
+                    ? std::binary_search(sourceNeighbors.begin(), sourceNeighbors.end(), targetId)
+                    : std::binary_search(targetNeighbors.begin(), targetNeighbors.end(), sourceId);
+                if (!present) {
+                    return false;
                 }
             }
         }
@@ -1312,10 +1216,10 @@ inline bool Hops::CheckValidGraphEmbedding(const Nodes &nodes, unsigned int &emb
                 }
                 const Nodes& sourceNeighbors = this->currentGraph->get_neighbors(sourceId);
                 const Nodes& targetNeighbors = this->currentGraph->get_neighbors(targetId);
-                // linear search, see above (this used binary_search on rows that need not be sorted)
+                // binary search on the shorter (sorted, K7) row
                 const bool present = sourceNeighbors.size() <= targetNeighbors.size()
-                    ? std::find(sourceNeighbors.begin(), sourceNeighbors.end(), targetId) != sourceNeighbors.end()
-                    : std::find(targetNeighbors.begin(), targetNeighbors.end(), sourceId) != targetNeighbors.end();
+                    ? std::binary_search(sourceNeighbors.begin(), sourceNeighbors.end(), targetId)
+                    : std::binary_search(targetNeighbors.begin(), targetNeighbors.end(), sourceId);
                 if (present) {
                     ++embeddedEdges;
                 } else {
