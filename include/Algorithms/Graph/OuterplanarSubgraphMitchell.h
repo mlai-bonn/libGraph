@@ -8,6 +8,7 @@
 #include <iostream>
 #include <list>
 #include <random>
+#include <stdexcept>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -112,6 +113,7 @@ public:
 };
 
 
+// EXPERIMENTAL / QUARANTINED: generate() throws std::logic_error, see PLAN.md P-33.
 class OuterPlanarSubgraphMitchell : public OuterplanarSubgraph {
 public:
     explicit OuterPlanarSubgraphMitchell(const GraphStruct& graph);
@@ -239,6 +241,10 @@ inline void OuterPlanarSubgraphMitchell::GetBiconnectedComponentsMitchell() {
 }
 
 inline void OuterPlanarSubgraphMitchell::generate(GraphStruct& subgraph, int seed, bool p) {
+    // QUARANTINED (PLAN.md P-33): this implementation returns edges that are not in the graph, drops bridges, writes
+    // component-local ids into the output and breaks on a second call. Refuse to run instead of returning garbage.
+    throw std::logic_error("OuterPlanarSubgraphMitchell::generate is experimental and known to be broken (PLAN.md P-33); "
+                           "use OuterplanarSubgraphDFS");
     this->_seed = seed;
     this->_print = p;
     std::mt19937_64 _gen(seed);
