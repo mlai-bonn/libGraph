@@ -211,7 +211,10 @@ inline LayeringTree::LayeringTree(GraphStruct &graph, int seed, NodeId root_node
             }
         }
     }
-    this->tree.SetType(GraphType::TREE);
+    // the result is a forest; it is a tree only if the graph is connected (the closure trusts GraphType::TREE)
+    if (graph.nodes() > 0 && tree.edges() == graph.nodes() - 1) {
+        this->tree.SetType(GraphType::TREE);
+    }
 }
 
 #endif //TESTGRAPHLIB_LAYERING_H

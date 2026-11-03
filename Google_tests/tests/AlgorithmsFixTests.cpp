@@ -155,6 +155,11 @@ TEST(P34Bcc, LongCycleIsOneBlock) {
     GraphAlgorithms::GetBiconnectedComponents(cycle, components);
     ASSERT_EQ(components.size(), 1u);
     EXPECT_EQ(components[0].size(), n);
+    // SubGraph is linear now, so the outerplanarity test of one 200k-node block is cheap too
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(cycle));
+    cycle.AddEdge(0, n / 2);
+    cycle.AddEdge(n / 4, 3 * n / 4);
+    EXPECT_FALSE(GraphAlgorithms::IsOuterPlanar(cycle)) << "two crossing chords";
 }
 
 TEST(P34Bcc, MatchesBruteForceOnRandomGraphs) {
@@ -245,6 +250,12 @@ TEST(P35Guards, LayeringOnDisconnectedGraph) {
     LayeringTree tree(g, 0, 0);
     EXPECT_EQ(tree.tree.nodes(), 5u);
     EXPECT_EQ(tree.tree.edges(), 2u);
+    // a forest must not claim to be a tree: GraphClosure takes a one-BFS shortcut on TREE graphs
+    EXPECT_NE(tree.tree.GetType(), GraphType::TREE);
+    GraphStruct circle = SimplePatterns::Circle(7);
+    LayeringTree circle_tree(circle);
+    EXPECT_TRUE(GraphFunctions::CheckTree(circle_tree.tree));
+    EXPECT_EQ(circle_tree.tree.GetType(), GraphType::TREE);
     EXPECT_THROW(LayeringPartition(g, 17), std::out_of_range);
 }
 

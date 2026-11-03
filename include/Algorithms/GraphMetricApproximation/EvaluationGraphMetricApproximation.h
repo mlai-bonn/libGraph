@@ -200,12 +200,8 @@ inline void EvaluateApproximations::Evaluation(ParametersEvaluation &params) {
     if (params.output_path.empty()) {
         return;
     }
-    // store all values to file using FileEvaluation
-    std::filesystem::create_directories(params.output_path);
-    std::string out_dir = params.output_path;
-    if (out_dir.back() != '/') {
-        out_dir += '/';
-    }
+    // store all values to file using FileEvaluation (it creates the directory)
+    const std::string& out_dir = params.output_path;
     FileEvaluation evaluation;
     std::string filename;
     std::vector<std::string> all_headers;
@@ -215,13 +211,13 @@ inline void EvaluateApproximations::Evaluation(ParametersEvaluation &params) {
             evaluation = FileEvaluation(out_dir, "random_spanning_trees_evaluation");
             all_headers = {"Number of Spanning Trees"};
             all_values = {std::to_string(params.tree_number)};
-            filename = out_dir + "random_spanning_trees_distance_matrix.csv";
+            filename = (std::filesystem::path(out_dir) / "random_spanning_trees_distance_matrix.csv").string();
             break;
         case ApproximationType::LAYERING_TREE:
             evaluation = FileEvaluation(out_dir, "layering_tree_evaluation");
             all_headers = {"Root Node"};
             all_values = {std::to_string(layeringTree.layeringPartition.root_node_id())};
-            filename = out_dir + "layering_tree_distance_matrix.csv";
+            filename = (std::filesystem::path(out_dir) / "layering_tree_distance_matrix.csv").string();
             break;
         case ApproximationType::OUTERPLANAR_SPANNING_GRAPHS:
             break;

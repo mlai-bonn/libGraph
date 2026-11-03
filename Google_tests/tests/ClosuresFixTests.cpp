@@ -468,3 +468,73 @@ TEST(P39CoreRandom, DegenerateInputs) {
     CoreAlgorithmParameters p3 = {.generator_size = 3, .core_iterations = 5};
     EXPECT_NO_THROW(CoreRandomAlgorithm(disconnected).Run(p3));
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// Integration with the core fixes: the TREE fast path (P-30 CheckTree) and self-loops counted once (P-16)
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(IntegrationClosure, TreeFastPathOnRealTreesOnly) {
+    std::mt19937_64 gen(12);
+    for (int trial = 0; trial < 30; ++trial) {
+        GraphStruct g = SimplePatterns::ErdosRenyi(40, 80, trial, true);
+        GraphStruct tree;
+        std::vector<bool> visited;
+        std::vector<INDEX> distances;
+        ASSERT_EQ(BFSSpanningTree(g, tree, 0, visited, distances, false, trial), 1);
+        ASSERT_EQ(tree.GetType(), GraphType::TREE);
+        ASSERT_TRUE(GraphFunctions::CheckTree(tree));
+        GraphClosure closure(tree);
+        GraphClosureParameters params;
+        params.input_set = RandomSubset(40, 4, gen);
+        closure.closure(params);
+        EXPECT_EQ(params.closed_set, BruteForceClosure(tree, params.input_set)) << "trial " << trial;
+    }
+    // a triangle with a pendant edge (the old CheckTree called it a tree) is not one; K1 is
+    GraphStruct triangle_plus_edge("t", (INDEX) 4);
+    triangle_plus_edge.AddEdge(0, 1);
+    triangle_plus_edge.AddEdge(1, 2);
+    triangle_plus_edge.AddEdge(2, 0);
+    triangle_plus_edge.AddEdge(2, 3);
+    EXPECT_FALSE(GraphFunctions::CheckTree(triangle_plus_edge));
+    GraphStruct one("k1", (INDEX) 1);
+    EXPECT_TRUE(GraphFunctions::CheckTree(one));
+}
+
+TEST(IntegrationClosure, SelfLoopsDoNotChangeTheClosure) {
+    GraphStruct g = SimplePatterns::Circle(8);
+    GraphStruct looped = SimplePatterns::Circle(8);
+    looped.AddEdge(0, 0);
+    looped.AddEdge(5, 5);
+    GraphClosure a(g), b(looped);
+    std::mt19937_64 gen(2);
+    for (int trial = 0; trial < 30; ++trial) {
+        GraphClosureParameters pa, pb;
+        pa.input_set = pb.input_set = RandomSubset(8, 2, gen);
+        a.closure(pa);
+        b.closure(pb);
+        EXPECT_EQ(pa.closed_set, pb.closed_set) << "trial " << trial;
+    }
+    std::vector<std::vector<NodeId>> components;
+    GraphAlgorithms::GetBiconnectedComponents(looped, components);
+    ASSERT_EQ(components.size(), 1u);
+    EXPECT_EQ(components[0].size(), 8u);
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(looped));
+    OuterPlanarSubgraphMitchell mitchell(looped);
+    GraphStruct sub;
+    mitchell.generate(sub, 0, false);
+    EXPECT_EQ(sub.edges(), 8u) << "the cycle is kept, the loops are not part of an outerplanar subgraph";
+    GraphStruct dfs_tree;
+    std::vector<bool> visited;
+    std::vector<INDEX> distances;
+    EXPECT_EQ(DFSSpanningTree(looped, dfs_tree, 0, visited, distances), 1);
+    EXPECT_EQ(dfs_tree.edges(), 7u);
+}
+
+TEST(IntegrationClosure, BadIdsThrowInsteadOfCorrupting) {
+    GraphStruct g = SimplePatterns::Circle(5);
+    EXPECT_THROW(g.AddEdge(0, 9), std::out_of_range);
+    GraphClosure closure(g);
+    GraphClosureParameters params({.input_set = {0, 2}});
+    params.element_to_add = 9;
+    EXPECT_THROW(closure.closure(params), std::out_of_range);
+}

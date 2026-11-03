@@ -406,10 +406,6 @@ inline void GraphAlgorithms::BCCUtil(const GraphStruct& graph, std::vector<std::
 // Biconnected components of the DFS tree rooted at u, using the search tables of the GraphExtended
 inline void GraphAlgorithms::BCCUtil(GraphExtended& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges)
 {
-    // GraphExtended::ResetSearchInformation does not resize _parents (P-15), so make sure it fits here
-    if (graph._parents.size() != graph.nodes()) {
-        graph._parents.resize(graph.nodes(), static_cast<NodeId>(-1));
-    }
     graph_algorithms_detail::BCCIterative(static_cast<const GraphStruct &>(graph), components, u, graph._distances, low, edges,
                                           graph._parents, graph._visited, graph._visited_id);
 }
