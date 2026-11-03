@@ -157,8 +157,8 @@ inline UDataGraph::UDataGraph(const std::string& name, const INDEX size, const L
     this->_node_data.resize(size);
 }
 
-/// Read directed data _graph from file TODO binary extension
-/// \param graphPath path of the _graph file
+/// Read directed data graph from file TODO binary extension
+/// \param graphPath path of the graph file
 /// \param relabeling if true node labels start with 0 and end with size-1, otherwise use original labels TODO check this
 /// \param withLabels if considering node attributes
 /// \param labelPath path to node data
@@ -214,7 +214,7 @@ inline double UDataGraph::GetEdgeData(const EDGE &edge, const int index) const {
     return _edge_data.at(edge.first).at(edge.second)[index];
 }
 
-/// Get edge data for some edge in a directed data _graph
+/// Get edge data for some edge in a directed data graph
 /// \param edge
 /// \return
 inline const std::vector<double>& UDataGraph::GetEdgeData(const EDGE & edge) const {
@@ -347,7 +347,7 @@ inline void UDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel) {
 }
 
 
-/// Get the node data for some node in the directed data _graph (by type)
+/// Get the node data for some node in the directed data graph (by type)
 /// \param node
 /// \param type
 /// \return
@@ -355,7 +355,7 @@ inline double UDataGraph::GetNodeData(NodeId node, const std::string &type) cons
     return GetNodeData(node, _node_data_names.at(type));
 }
 
-/// Get the node data for some node in the directed data _graph (by index)
+/// Get the node data for some node in the directed data graph (by index)
 /// \param node
 /// \param index
 /// \return
@@ -363,7 +363,7 @@ inline double UDataGraph::GetNodeData(NodeId node, int index) const {
     return _node_data.at(node).at(static_cast<std::size_t>(index));
 }
 
-/// Get the node data for some node in the directed data _graph (all data)
+/// Get the node data for some node in the directed data graph (all data)
 /// \param node
 /// \return
 inline const std::vector<double> &UDataGraph::GetNodeData(NodeId node) const {

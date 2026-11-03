@@ -108,7 +108,7 @@ inline LoadSave::LoadLabelsFromPath(const std::string& Path, std::vector<Labels>
         if (LoadLabels(entry.path().string(), LabelVector)) {
             LabelNames.insert(std::pair<size_t, std::string>(Labels.size(), entry.path().stem().string()));
             if (graphSizes == nullptr || graphSizes->find(LabelVector.size()) != graphSizes->end()) {
-                if (patternNum == -1 || graphSizes == nullptr || sizesNumMap[LabelVector.size()] < patternNum) {
+                if (patternNum == -1 || graphSizes == nullptr || sizesNumMap[LabelVector.size()] < static_cast<INDEX>(patternNum)) {
                     Labels.push_back(LabelVector);
                     if (graphSizes != nullptr) {
                         ++sizesNumMap[LabelVector.size()];

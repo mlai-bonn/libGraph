@@ -8,7 +8,5 @@ if (NOT TARGET libGraph::libGraph)
     add_subdirectory(../.. ${CMAKE_CURRENT_BINARY_DIR}/libGraph)
 endif ()
 
-# convert_graphs.cpp uses OpenMP directly
-find_package(OpenMP REQUIRED)
 add_executable(ConvertGraphs convert_graphs.cpp)
-target_link_libraries(ConvertGraphs PRIVATE libGraph::libGraph OpenMP::OpenMP_CXX)
+target_link_libraries(ConvertGraphs PRIVATE libGraph::libGraph)

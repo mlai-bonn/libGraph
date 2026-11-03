@@ -67,7 +67,7 @@ protected:
 };
 
 
-/// Construct a directed _graph from an undirected _graph
+/// Construct a directed graph from an undirected graph
 /// \param graph
 inline DGraphStruct::DGraphStruct(GraphStruct & graph) : GraphStruct(graph){
     for (INDEX i = 0; i < graph.nodes(); ++i) {
@@ -76,7 +76,7 @@ inline DGraphStruct::DGraphStruct(GraphStruct & graph) : GraphStruct(graph){
     }
 }
 
-/// Construct a directed _graph by certain size
+/// Construct a directed graph by certain size
 /// \param name
 /// \param size
 inline DGraphStruct::DGraphStruct(const std::string& name, const INDEX size) : GraphStruct(name, size, Labels()){
@@ -84,7 +84,7 @@ inline DGraphStruct::DGraphStruct(const std::string& name, const INDEX size) : G
     this->_out_degrees.resize(size, 0);
 }
 
-/// Constructor of directed _graph with certain size and given labels
+/// Constructor of directed graph with certain size and given labels
 /// \param name
 /// \param size
 /// \param labels
@@ -93,7 +93,7 @@ inline DGraphStruct::DGraphStruct(const std::string& name, const INDEX size, con
     this->_out_degrees.resize(size, 0);
 }
 
-/// Read directed _graph from file
+/// Read directed graph from file
 /// \param graphPath
 /// \param relabeling
 /// \param withLabels
@@ -109,7 +109,7 @@ inline INDEX DGraphStruct::out_degree(NodeId node) {
 
 
 
-/// Ad an edge to a directed _graph
+/// Ad an edge to a directed graph
 /// \param source
 /// \param destination
 /// \param check_existence
@@ -150,7 +150,7 @@ inline bool DGraphStruct::RemoveEdge(const NodeId source, const NodeId destinati
     return true;
 }
 
-/// Check if edge in directed _graph exists
+/// Check if edge in directed graph exists
 /// \param source
 /// \param destination
 /// \return
@@ -158,7 +158,7 @@ inline bool DGraphStruct::IsEdge(NodeId source, NodeId destination) const {
     return DGraphStruct::edge(source, destination, true);
 }
 
-/// Check if edge in directed _graph exists
+/// Check if edge in directed graph exists
 /// \param source
 /// \param destination
 /// \param directed
@@ -209,7 +209,7 @@ inline void DGraphStruct::Init(const std::string &name, int size, int edges, int
                         const std::vector<std::string> &nodeFeatureNames,
                         const std::vector<std::string> &edgeFeatureNames) {
     GraphStruct::Init(name, size, edges, nodeFeatures, edgeFeatures, nodeFeatureNames, edgeFeatureNames);
-    //Create _graph
+    //Create graph
     this->_in_degrees.resize(_nodes);
     this->_out_degrees.resize(_nodes);
 }

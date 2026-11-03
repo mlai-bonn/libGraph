@@ -190,8 +190,8 @@ struct GraphStruct{
     virtual bool RemoveEdge(NodeId source, NodeId destination);
     virtual bool RemoveEdge(const std::pair<NodeId, NodeId>& edge);
 
-    virtual void RelabelEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData){};
-    virtual void RelabelEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& newEdgeData){};
+    virtual void RelabelEdge(NodeId /*source*/, NodeId /*destination*/, const std::vector<double>& /*edgeData*/){};
+    virtual void RelabelEdge(const std::pair<NodeId, NodeId>& /*edge*/, const std::vector<double>& /*newEdgeData*/){};
 
     /**
      * Resets the labels of the whole graph to the given labels
@@ -207,14 +207,14 @@ struct GraphStruct{
     void SetName(const std::string& name) ;
 
     // Data access (const functions that do not change the underlying graph data)
-    virtual double GetNodeData(NodeId node, const std::string& type) const {return 0.0;};
-    virtual double GetNodeData(NodeId node, int index) const {return 0.0;};
+    virtual double GetNodeData(NodeId /*node*/, const std::string& /*type*/) const {return 0.0;};
+    virtual double GetNodeData(NodeId /*node*/, int /*index*/) const {return 0.0;};
     // the base graph has no node/edge data: return a reference to a shared default (never to a temporary)
-    virtual const std::vector<double>& GetNodeData(NodeId node)const {static const std::vector<double> default_data{0.0}; return default_data;};
+    virtual const std::vector<double>& GetNodeData(NodeId /*node*/)const {static const std::vector<double> default_data{0.0}; return default_data;};
 
-    virtual double GetEdgeData(const EDGE & edge, const std::string& type) const {return 0.0;};
-    virtual double GetEdgeData(const EDGE & edge, int index) const {return 0.0;};
-    virtual const std::vector<double>& GetEdgeData(const EDGE& edge) const {static const std::vector<double> default_data{0.0}; return default_data;};
+    virtual double GetEdgeData(const EDGE & /*edge*/, const std::string& /*type*/) const {return 0.0;};
+    virtual double GetEdgeData(const EDGE & /*edge*/, int /*index*/) const {return 0.0;};
+    virtual const std::vector<double>& GetEdgeData(const EDGE& /*edge*/) const {static const std::vector<double> default_data{0.0}; return default_data;};
 
 
 
@@ -322,7 +322,7 @@ struct GraphStruct{
 
 
     //Static functions
-    //compare the given labeled degree vector with the labeled degree vector of the node with Id:srcId of this _graph
+    //compare the given labeled degree vector with the labeled degree vector of the node with Id:srcId of this graph
     /**
      * True if node nodeId of this graph (the pattern) has, for some label, more neighbors with that label
      * than node graphNode of graph. Labels are compared by their raw values, so the two graphs may have
@@ -733,12 +733,12 @@ protected:
      * Hook for derived graph types: `number` nodes were appended (ids nodes()-number ... nodes()-1).
      * nodeData is empty or has `number` entries (validated before the base class changed anything).
      */
-    virtual void on_nodes_added(INDEX number, const std::vector<std::vector<double>>& nodeData) {}
+    virtual void on_nodes_added(INDEX /*number*/, const std::vector<std::vector<double>>& /*nodeData*/) {}
     /**
      * Hook for derived graph types: the isolated node nodeId was removed and the ids above it were
      * shifted down by one. Only called when the removal succeeded.
      */
-    virtual void on_node_removed(NodeId nodeId) {}
+    virtual void on_node_removed(NodeId /*nodeId*/) {}
 
     /**
      * Invalidates every cached value that is derived from the adjacency (connectivity, ...).
@@ -796,14 +796,14 @@ inline GraphStruct::GraphStruct(const std::string& name, const INDEX size) {
     create_graph(name, size, Labels());
 }
 
-/// Construct new undirected _graph
+/// Construct new undirected graph
 /// \param size
 /// \param labels
 inline GraphStruct::GraphStruct(const std::string& name, const INDEX size, const Labels& labels) {
     create_graph(name, size, labels);
 }
 
-/// Initialize a new undirected _graph
+/// Initialize a new undirected graph
 /// \param size
 /// \param labels
 inline void GraphStruct::create_graph(const std::string& name, INDEX size, const Labels& labels) {
@@ -827,7 +827,7 @@ inline void GraphStruct::update_graph_struct() {
     this->update_node_label_information();
 }
 
-/// Initialize labeled _graph using the label type
+/// Initialize labeled graph using the label type
 /// \param label
 inline void GraphStruct::update_node_label_information() {
     // the label maps are kept up to date here; the labelled adjacency is rebuilt lazily (build_label_index)
@@ -908,7 +908,7 @@ inline Label GraphStruct::GetLabelByIndex(const INDEX index) const {
     throw std::out_of_range("GetLabelByIndex: label index " + std::to_string(index) + " does not exist");
 }
 
-/// Get the degree of a _graph node
+/// Get the degree of a graph node
 /// \param nodeId
 /// \return
 inline INDEX GraphStruct::degree(NodeId nodeId) const {
@@ -916,13 +916,13 @@ inline INDEX GraphStruct::degree(NodeId nodeId) const {
     return this->_graph[nodeId].size();
 }
 
-/// Get the number of _graph nodes
+/// Get the number of graph nodes
 /// \return
 inline INDEX GraphStruct::nodes() const {
     return _nodes;
 }
 
-/// Get the number of _graph edges
+/// Get the number of graph edges
 /// \return
 inline INDEX GraphStruct::edges() const {
     return _edges;
@@ -930,7 +930,7 @@ inline INDEX GraphStruct::edges() const {
 
 
 
-/// Check if a _graph contains some edge
+/// Check if a graph contains some edge
 /// \param source
 /// \param destination
 /// \return
@@ -948,7 +948,7 @@ inline bool GraphStruct::IsEdge(NodeId source, NodeId destination) const {
 }
 
 /**
- * Check if a _graph contains some _edge
+ * Check if a graph contains some _edge
  * \param edge
  */
 inline bool GraphStruct::IsEdge(const std::pair<NodeId, NodeId>& edge) const {
@@ -956,7 +956,7 @@ inline bool GraphStruct::IsEdge(const std::pair<NodeId, NodeId>& edge) const {
 }
 
 /**
- * Check if a _graph contains some _edge
+ * Check if a graph contains some _edge
  * \param edge
  */
 inline bool GraphStruct::IsEdge(const EdgeIterator& edge) const {
@@ -967,21 +967,21 @@ inline bool GraphStruct::AddEdge(const EdgeIterator &edge) {
     return AddEdge(*edge, true);
 }
 
-/// Get all neighbors of a _graph node (const)
+/// Get all neighbors of a graph node (const)
 /// \param nodeId
 /// \return
 inline const Nodes &GraphStruct::get_neighbors(const NodeId nodeId) const {
     return _graph[nodeId];
 }
 
-/// Get all neighbors of a _graph node (non const)
+/// Get all neighbors of a graph node (non const)
 /// \param nodeId
 /// \return
 inline Nodes &GraphStruct::neighbors(const NodeId nodeId) {
     return _graph[nodeId];
 }
 
-/// Add an edge to an undirected _graph TODO give computational complexity
+/// Add an edge to an undirected graph TODO give computational complexity
 /// \param source
 /// \param destination
 /// \param check_existence
@@ -1005,7 +1005,7 @@ inline bool GraphStruct::AddEdge(NodeId source, NodeId destination, const CheckE
     return true;
 }
 
-/// Add an edge to an undirected _graph
+/// Add an edge to an undirected graph
 /// \param edge
 /// \param check_existence
 /// \param source
@@ -1019,7 +1019,7 @@ inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination, 
     return this->AddEdge(source, destination, edgeData, true);
 }
 
-inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination, const std::vector<double>& edgeData,
+inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination, const std::vector<double>& /*edgeData*/,
                                  const bool check_existence) {
     // the base graph has no edge data
     return this->AddEdge(source, destination, CheckExistence(check_existence));
@@ -1030,7 +1030,7 @@ inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const st
     return AddEdge(edge.first, edge.second, edgeData, check_existence);
 }
 
-/// Add an edge to an undirected _graph
+/// Add an edge to an undirected graph
 /// \param edge
 /// \param check_existence
 /// \return
@@ -1053,13 +1053,13 @@ inline void GraphStruct::set_graph(const std::vector<Nodes> &nodes) {
     this->sortNeighborIds();
 }
 
-/// Get labels of the _graph nodes
+/// Get labels of the graph nodes
 /// \return
 inline const Labels& GraphStruct::labels() const {
     return _labels;
 }
 
-/// Get label of a _graph node
+/// Get label of a graph node
 /// \param nodeId
 /// \return
 inline Label GraphStruct::label(NodeId nodeId) const{
@@ -1071,7 +1071,7 @@ inline Label GraphStruct::label(NodeId nodeId) const{
 }
 
 
-/// Get specific neighbor of a _graph node
+/// Get specific neighbor of a graph node
 /// \param nodeId
 /// \param neighborIdx
 /// \return
@@ -1079,7 +1079,7 @@ inline NodeId GraphStruct::neighbor(NodeId nodeId, INDEX neighborIdx) const {
     return _graph[nodeId][neighborIdx];
 }
 
-/// Get specific neighbor of a _graph node with specific label
+/// Get specific neighbor of a graph node with specific label
 /// \param nodeId
 /// \param neighborIdx
 /// \param label
@@ -1116,7 +1116,7 @@ inline bool GraphStruct::isBigger(const GraphStruct& graph, const NodeId graphNo
     return false;
 }
 
-/// Compare the labeled degrees of _graph node with given labeled degrees
+/// Compare the labeled degrees of graph node with given labeled degrees
 inline bool GraphStruct::isBigger(const std::vector<INDEX>& labeledDegree, NodeId nodeId) const {
     const std::vector<INDEX>& own = this->degreeByLabel(nodeId);
     for (INDEX index = 0; index < own.size(); ++index) {
@@ -1183,7 +1183,7 @@ inline const std::vector<INDEX> &GraphStruct::degreeByLabel(NodeId nodeId) const
 }
 
 
-/// Check if _graph node has neighbor with specific label
+/// Check if graph node has neighbor with specific label
 /// \param nodeId
 /// \param label
 /// \return
@@ -1208,7 +1208,7 @@ inline NodeId GraphStruct::random_neighbor_in_range(NodeId nodeId, INDEX minIdx,
     return neighbors[std::uniform_int_distribution<INDEX>(minIdx, neighbors.size() - 1)(gen)];
 }
 
-/// Construct _graph from path (optionally with node labels)
+/// Construct graph from path (optionally with node labels)
 /// \param graphPath
 /// \param relabeling
 /// \param withLabels
@@ -1217,7 +1217,7 @@ inline GraphStruct::GraphStruct(const std::filesystem::path &graphPath, const Lo
     GraphStruct::Load(graphPath.string(), options);
 }
 
-/// Save _graph in certain path and format
+/// Save graph in certain path and format
 /// \param graphPath
 /// \param Format
 /// \param Labeled
@@ -1344,15 +1344,15 @@ inline void GraphStruct::Save(const SaveParams& saveParams) {
 
 
 
-inline void GraphStruct::ReadNodeFeatures(double value, INDEX pos, const std::string &nodeFeatureName) {
+inline void GraphStruct::ReadNodeFeatures(double value, INDEX /*pos*/, const std::string &nodeFeatureName) {
     if (nodeFeatureName == "label") {
         this->_labels.emplace_back(value);
     }
 }
 
-inline void GraphStruct::Init(const std::string &name, int size, int edges, int nodeFeatures, int edgeFeatures,
-                              const std::vector<std::string> &nodeFeatureNames,
-                              const std::vector<std::string> &edgeFeatureNames) {
+inline void GraphStruct::Init(const std::string &name, int size, int edges, int /*nodeFeatures*/, int /*edgeFeatures*/,
+                              const std::vector<std::string> &/*nodeFeatureNames*/,
+                              const std::vector<std::string> &/*edgeFeatureNames*/) {
     this->_name = name;
     this->_nodes = size;
     this->_edges = edges;
@@ -1382,7 +1382,7 @@ inline void GraphStruct::write_graph_nodes(const std::string & graphPath, const 
     Out.close();
 }
 
-/// Add labels to a _graph
+/// Add labels to a graph
 /// \param labels
 inline void GraphStruct::SetLabels(const Labels* labels) {
     if (labels == nullptr || (!labels->empty() && labels->size() != this->nodes())) {
@@ -1626,7 +1626,7 @@ inline void GraphStruct::SetName(const std::string &name) {
 
 
 inline void GraphStruct::InitLabels() {
-    //Add _graph labels if possible
+    //Add graph labels if possible
     if (this->_labels.size() == this->_graph.size()) {
         update_node_label_information();
     } else {
@@ -1863,7 +1863,7 @@ inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel) 
     this->update_node_label_information();
 }
 
-inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel, const std::vector<double>& nodeData) {
+inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel, const std::vector<double>& /*nodeData*/) {
     this->RelabelNode(nodeId, newLabel);
 }
 
