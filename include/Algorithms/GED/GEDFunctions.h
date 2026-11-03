@@ -7,9 +7,17 @@
 #include "GEDEvaluation.h"
 #include "typedefs.h"
 #include "GraphDataStructures/GraphData.h"
+#include <algorithm>
+#include <chrono>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <stdexcept>
+#include <string>
+#include <tuple>
 #include <utility>
+#include <vector>
 
 
 // for approximated GED computation we use the gedlib library see https://github.com/dbblumenthal/gedlib
@@ -44,122 +52,100 @@ inline EditPath<T> CreateEditPath(const GEDEvaluation<T>& result, int seed = 42,
     return edit_path;
 }
 
+/* Writes the edit-path info files of CreateAllEditPaths, one entry per operation: line/entry k of a pair is the
+ * transition from step graph k to step graph k+1 (named <name>_<source>_<target>_<k> in the BGF file).
+ *  - <output>_edit_paths_pairs.txt: "source_id step_id target_id"
+ *  - <output>_edit_paths_data.bin / _data_current.bin: entry count, then source_id, step_id, target_id and the
+ *    operation (in source/target ids, resp. in the ids of the current graph)
+ *  - <output>_edit_paths_data.txt / _data_current.txt: the same as text
+ */
 template<typename T>
 inline void WriteEditPathInfo(const std::vector<GEDEvaluation<T>>& results, const std::vector<std::vector<EditOperation>>& edit_operations, const std::vector<std::vector<EditOperation>>& edit_operations_current, const GraphData<T>& graph_data, const std::string& output_path) {
-    // create also a MUTAG_edit_paths.bin storing source_id, step_id, target_id for each graph
-    // create one edit_path_pairs.txt file per dataset storing source_id, step_id, target_id for each graph
-    std::string edit_path_pairs = output_path + "_edit_paths_pairs.txt";
-    std::ofstream ofs(edit_path_pairs, std::ios::out);
-    INDEX counter = 0;
+    if (edit_operations.size() != results.size() || edit_operations_current.size() != results.size()) {
+        throw std::invalid_argument("WriteEditPathInfo: one operation sequence per result is needed");
+    }
+    auto open = [](std::ofstream& ofs, const std::string& path, std::ios::openmode mode) {
+        ofs.open(path, mode | std::ios::trunc);
+        if (!ofs) {
+            throw std::runtime_error("Error opening file for writing: " + path);
+        }
+    };
     INDEX entries = 0;
-    for (const auto& result : results) {
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
-        for (INDEX step_id = 0; step_id < edit_operations[counter].size(); ++step_id) {
-            ofs << source_id << " " << step_id << " " << target_id << std::endl;
-            ++entries;
-        }
-        ++counter;
+    for (const auto& ops : edit_operations) {
+        entries += ops.size();
     }
-    // remove last empty line
-    ofs.seekp(-1, std::ios_base::end);
-    ofs.close();
 
-    // write a binary file with source_id, step_id, target_id, edit_operation
-    std::string edit_path_data = output_path + "_edit_paths_data.bin";
-    ofs.open(edit_path_data, std::ios::binary);
-    counter = 0;
-    // write number of entries
-    ofs.write(reinterpret_cast<const char *>(&entries), sizeof(entries));
-    for (const auto& result : results) {
-        std::cout << "Writing edit path data for graphs " << result.graph_ids.first << " and " << result.graph_ids.second << std::endl;
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
+    std::ofstream ofs;
+    open(ofs, output_path + "_edit_paths_pairs.txt", std::ios::out);
+    for (size_t counter = 0; counter < results.size(); ++counter) {
+        const INDEX source_id = results[counter].graph_ids.first;
+        const INDEX target_id = results[counter].graph_ids.second;
         for (INDEX step_id = 0; step_id < edit_operations[counter].size(); ++step_id) {
-            // write source_id, step_id, target_id
-            ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(source_id));
-            ofs.write(reinterpret_cast<const char *>(&step_id), sizeof(step_id));
-            ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(target_id));
-            edit_operations[counter][step_id].WriteToBinary(ofs);
+            ofs << source_id << " " << step_id << " " << target_id << '\n';
         }
-        ++counter;
     }
     ofs.close();
 
-    // write a binary file with source_id, step_id, target_id, edit_operation_current
-    std::string edit_path_data_current = output_path + "_edit_paths_data_current.bin";
-    ofs.open(edit_path_data_current, std::ios::binary);
-    counter = 0;
-    // write number of entries
-    ofs.write(reinterpret_cast<const char *>(&entries), sizeof(entries));
-    for (const auto& result : results) {
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
-        for (INDEX step_id = 0; step_id < edit_operations_current[counter].size(); ++step_id) {
-            // write source_id, step_id, target_id
-            ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(source_id));
-            ofs.write(reinterpret_cast<const char *>(&step_id), sizeof(step_id));
-            ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(target_id));
-            edit_operations_current[counter][step_id].WriteToBinary(ofs);
+    auto write_binary = [&](const std::string& path, const std::vector<std::vector<EditOperation>>& operations) {
+        open(ofs, path, std::ios::binary);
+        ofs.write(reinterpret_cast<const char *>(&entries), sizeof(entries));
+        for (size_t counter = 0; counter < results.size(); ++counter) {
+            const INDEX source_id = results[counter].graph_ids.first;
+            const INDEX target_id = results[counter].graph_ids.second;
+            for (INDEX step_id = 0; step_id < operations[counter].size(); ++step_id) {
+                ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(source_id));
+                ofs.write(reinterpret_cast<const char *>(&step_id), sizeof(step_id));
+                ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(target_id));
+                operations[counter][step_id].WriteToBinary(ofs);
+            }
         }
-        ++counter;
-    }
-    ofs.close();
+        ofs.close();
+    };
+    write_binary(output_path + "_edit_paths_data.bin", edit_operations);
+    write_binary(output_path + "_edit_paths_data_current.bin", edit_operations_current);
 
-   counter = 0;
-    // create also a text file with source_id, step_id, target_id, edit_operation
-    std::string edit_path_data_txt = output_path + "_edit_paths_data.txt";
-    ofs.open(edit_path_data_txt, std::ios::out);
-    for (const auto& result : results) {
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
-        for (INDEX step_id = 0; step_id < edit_operations[counter].size(); ++step_id) {
-            ofs << source_id << " " << step_id << " " << target_id << " " << edit_operations[counter][step_id];
+    auto write_text = [&](const std::string& path, const std::vector<std::vector<EditOperation>>& operations) {
+        open(ofs, path, std::ios::out);
+        for (size_t counter = 0; counter < results.size(); ++counter) {
+            const INDEX source_id = results[counter].graph_ids.first;
+            const INDEX target_id = results[counter].graph_ids.second;
+            for (INDEX step_id = 0; step_id < operations[counter].size(); ++step_id) {
+                // operator<< ends the line itself
+                ofs << source_id << " " << step_id << " " << target_id << " " << operations[counter][step_id];
+            }
         }
-        ++counter;
-    }
-    // remove last empty line
-    ofs.seekp(-1, std::ios_base::end);
-    ofs.close();
-    // create an edit_paths_data_current.txt to use the operation ids in the current graph space
-    counter = 0;
-    std::string edit_path_data_current_txt = output_path + "_edit_paths_data_current.txt";
-    ofs.open(edit_path_data_current_txt, std::ios::out);
-    for (const auto& result : results) {
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
-        for (INDEX step_id = 0; step_id < edit_operations_current[counter].size(); ++step_id) {
-            ofs << source_id << " " << step_id << " " << target_id << " " << edit_operations_current[counter][step_id];
-        }
-        ++counter;
-    }
-    // remove last empty line
-    ofs.seekp(-1, std::ios_base::end);
-    ofs.close();
+        ofs.close();
+    };
+    write_text(output_path + "_edit_paths_data.txt", edit_operations);
+    // the operation ids in the current graph space
+    write_text(output_path + "_edit_paths_data_current.txt", edit_operations_current);
 }
 
-inline void ReadEditPathInfo(std::string& edit_path_info, std::vector<std::tuple<INDEX, INDEX, INDEX, EditOperation>>& info) {
-    // open binary file
+/* Reads an _edit_paths_data(_current).bin file. Throws std::runtime_error if it cannot be opened or is truncated. */
+inline void ReadEditPathInfo(const std::string& edit_path_info, std::vector<std::tuple<INDEX, INDEX, INDEX, EditOperation>>& info) {
     std::ifstream ifs(edit_path_info, std::ios::binary);
     if (!ifs) {
-        std::cerr << "Error opening file for reading: " << edit_path_info << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for reading: " + edit_path_info);
     }
     info.clear();
-    // read number of entries
-    INDEX entries;
+    INDEX entries = 0;
     ifs.read(reinterpret_cast<char *>(&entries), sizeof(entries));
+    if (!ifs) {
+        throw std::runtime_error("Truncated edit path info file: " + edit_path_info);
+    }
     for (INDEX i = 0; i < entries; ++i) {
-        EditOperation op;
-        INDEX source_id;
-        INDEX step_id;
-        INDEX target_id;
+        EditOperation op{};
+        INDEX source_id = 0;
+        INDEX step_id = 0;
+        INDEX target_id = 0;
         ifs.read(reinterpret_cast<char *>(&source_id), sizeof(source_id));
         ifs.read(reinterpret_cast<char *>(&step_id), sizeof(step_id));
         ifs.read(reinterpret_cast<char *>(&target_id), sizeof(target_id));
-        // Read Edit Operation
         op.ReadFromBinary(ifs);
-        info.emplace_back(std::make_tuple(source_id, step_id, target_id, op));
+        if (!ifs) {
+            throw std::runtime_error("Truncated edit path info file: " + edit_path_info);
+        }
+        info.emplace_back(source_id, step_id, target_id, op);
     }
 }
 
@@ -331,279 +317,268 @@ void CreateAllEditPaths(const std::vector<GEDEvaluation<T>> &results, const Grap
 }
 
 
+namespace ged_detail {
+
+/* One GED result record (the layout of *_ged_mapping.bin, unchanged): source_id, target_id (INDEX), the forward
+ * and backward maps (size_t length + NodeId values), the dataset name (size_t length + chars), time, distance,
+ * lower bound, upper bound (double) and the valid flag (bool).
+ */
+template<typename T>
+void WriteGEDRecord(std::ofstream& ofs, const GEDEvaluation<T>& result) {
+    const INDEX source_id = result.graph_ids.first;
+    const INDEX target_id = result.graph_ids.second;
+    const std::vector<NodeId>& i_to_j = result.node_mapping.first;
+    const std::vector<NodeId>& j_to_i = result.node_mapping.second;
+    ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(INDEX));
+    ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(INDEX));
+    const size_t size_i_to_j = i_to_j.size();
+    ofs.write(reinterpret_cast<const char *>(&size_i_to_j), sizeof(size_i_to_j));
+    ofs.write(reinterpret_cast<const char *>(i_to_j.data()), static_cast<std::streamsize>(size_i_to_j * sizeof(NodeId)));
+    const size_t size_j_to_i = j_to_i.size();
+    ofs.write(reinterpret_cast<const char *>(&size_j_to_i), sizeof(size_j_to_i));
+    ofs.write(reinterpret_cast<const char *>(j_to_i.data()), static_cast<std::streamsize>(size_j_to_i * sizeof(NodeId)));
+    const size_t name_size = result.graph_data_name.size();
+    ofs.write(reinterpret_cast<const char *>(&name_size), sizeof(name_size));
+    ofs.write(result.graph_data_name.data(), static_cast<std::streamsize>(name_size));
+    ofs.write(reinterpret_cast<const char *>(&result.time), sizeof(double));
+    ofs.write(reinterpret_cast<const char *>(&result.distance), sizeof(double));
+    ofs.write(reinterpret_cast<const char *>(&result.lower_bound), sizeof(double));
+    ofs.write(reinterpret_cast<const char *>(&result.upper_bound), sizeof(double));
+    ofs.write(reinterpret_cast<const char *>(&result.valid), sizeof(bool));
+}
+
+/* Reads one record and resolves its graphs in graph_data. Every read is checked, and ids and map sizes are
+ * validated against graph_data (C4-11), so a truncated file or a file of another dataset throws
+ * std::runtime_error instead of reading out of bounds or allocating garbage sizes.
+ */
+template<typename T>
+void ReadGEDRecord(std::ifstream& ifs, const std::string& input_path, const GraphData<T>& graph_data, GEDEvaluation<T>& result) {
+    auto fail = [&input_path](const std::string& what) {
+        throw std::runtime_error("Corrupt GED result file " + input_path + ": " + what);
+    };
+    auto read = [&](void* target, const size_t bytes, const char* what) {
+        ifs.read(static_cast<char*>(target), static_cast<std::streamsize>(bytes));
+        if (!ifs) fail(std::string("truncated while reading ") + what);
+    };
+    read(&result.graph_ids.first, sizeof(INDEX), "source_id");
+    read(&result.graph_ids.second, sizeof(INDEX), "target_id");
+    if (result.graph_ids.first >= graph_data.size() || result.graph_ids.second >= graph_data.size()) {
+        fail("graph ids " + std::to_string(result.graph_ids.first) + "/" + std::to_string(result.graph_ids.second) +
+             " out of range for " + std::to_string(graph_data.size()) + " graphs");
+    }
+    const T& source = graph_data.graphData[result.graph_ids.first];
+    const T& target = graph_data.graphData[result.graph_ids.second];
+    size_t size_i_to_j = 0;
+    read(&size_i_to_j, sizeof(size_i_to_j), "forward map size");
+    if (size_i_to_j != source.nodes()) fail("forward map size does not match the source graph");
+    result.node_mapping.first.resize(size_i_to_j);
+    read(result.node_mapping.first.data(), size_i_to_j * sizeof(NodeId), "forward map");
+    size_t size_j_to_i = 0;
+    read(&size_j_to_i, sizeof(size_j_to_i), "backward map size");
+    if (size_j_to_i != target.nodes()) fail("backward map size does not match the target graph");
+    result.node_mapping.second.resize(size_j_to_i);
+    read(result.node_mapping.second.data(), size_j_to_i * sizeof(NodeId), "backward map");
+    size_t name_size = 0;
+    read(&name_size, sizeof(name_size), "name size");
+    if (name_size > (size_t{1} << 16)) fail("implausible name length");
+    result.graph_data_name.resize(name_size);
+    read(result.graph_data_name.data(), name_size, "name");
+    read(&result.time, sizeof(double), "time");
+    read(&result.distance, sizeof(double), "distance");
+    read(&result.lower_bound, sizeof(double), "lower bound");
+    read(&result.upper_bound, sizeof(double), "upper bound");
+    read(&result.valid, sizeof(bool), "valid flag");
+    // resolve the graphs by id in the dataset (const_cast: GEDEvaluation stores non-const pointers)
+    result.graphs.first = const_cast<T*>(&source);
+    result.graphs.second = const_cast<T*>(&target);
+}
+
+/* True for the per-pair result files of one dataset, "<name>_<i>_<j>_ged_mapping.bin" with decimal i and j.
+ * The match is on the file name only and exact (C4-11: substring matching on the full path let PTC also take,
+ * and delete, the files of PTC_MR, and a directory named "<name>_..." matched every file in it).
+ */
+inline bool IsPairResultFile(const std::filesystem::path& path, const std::string& dataset_name) {
+    const std::string file = path.filename().string();
+    const std::string prefix = dataset_name + "_";
+    const std::string suffix = "_ged_mapping.bin";
+    if (file.size() <= prefix.size() + suffix.size() || file.compare(0, prefix.size(), prefix) != 0 ||
+        file.compare(file.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return false;
+    }
+    const std::string middle = file.substr(prefix.size(), file.size() - prefix.size() - suffix.size());
+    const size_t underscore = middle.find('_');
+    if (underscore == std::string::npos || underscore == 0 || underscore + 1 == middle.size()) {
+        return false;
+    }
+    auto digits = [](const std::string& s) {
+        return !s.empty() && std::all_of(s.begin(), s.end(), [](const char c) { return c >= '0' && c <= '9'; });
+    };
+    return digits(middle.substr(0, underscore)) && digits(middle.substr(underscore + 1));
+}
+
+/* The dataset name of a search string: older callers passed "<name>_" */
+inline std::string DatasetNameFromSearchString(std::string search_string) {
+    while (!search_string.empty() && search_string.back() == '_') {
+        search_string.pop_back();
+    }
+    return search_string;
+}
+
+/* Sorts by (source_id, target_id) and keeps one result per pair: the LAST one in the input order (C4-12: a
+ * recomputed result must replace an older one). O(R log R) instead of the old O(R^2) search (C4-15).
+ */
+template<typename T>
+void SortAndDeduplicate(std::vector<GEDEvaluation<T>>& results) {
+    std::stable_sort(results.begin(), results.end(), [](const GEDEvaluation<T>& a, const GEDEvaluation<T>& b) {
+        return a.graph_ids < b.graph_ids;
+    });
+    std::vector<GEDEvaluation<T>> unique;
+    unique.reserve(results.size());
+    for (size_t i = 0; i < results.size(); ++i) {
+        if (i + 1 < results.size() && results[i + 1].graph_ids == results[i].graph_ids) {
+            continue; // a later record for the same pair wins
+        }
+        unique.push_back(std::move(results[i]));
+    }
+    results = std::move(unique);
+}
+
+} // namespace ged_detail
+
+/* Writes one result to <target_path><name>_<i>_<j>_ged_mapping.bin. The file is truncated (C4-12: it was opened
+ * in append mode, so a rerun after a crash added a second record and the merge kept the stale first one).
+ */
 template <typename T>
 inline void GEDResultToBinary(const std::string &target_path, GEDEvaluation<T> &result) {
     // create output target_path if it does not exist
     if (!std::filesystem::exists(target_path)) {
         std::filesystem::create_directories(target_path);
     }
-    const INDEX source_id = result.graph_ids.first;
-    const INDEX target_id = result.graph_ids.second;
-    const std::vector<NodeId>& i_to_j = result.node_mapping.first;
-    const std::vector<NodeId>& j_to_i = result.node_mapping.second;
-    // open binary file
-    std::string file_path = target_path + result.graph_data_name + "_" + std::to_string(source_id) + "_" + std::to_string(target_id) + "_ged_mapping.bin";
-    std::ofstream ofs(file_path, std::ios::binary | std::ios::app);
+    const std::string file_path = target_path + result.graph_data_name + "_" + std::to_string(result.graph_ids.first) + "_" + std::to_string(result.graph_ids.second) + "_ged_mapping.bin";
+    std::ofstream ofs(file_path, std::ios::binary | std::ios::trunc);
     if (!ofs) {
-        std::cerr << "Error opening file for writing: " << file_path << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for writing: " + file_path);
     }
-    // write source_id and target_id
-    ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(INDEX));
-    ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(INDEX));
-    // write size of i_to_j
-    size_t size_i_to_j = i_to_j.size();
-    ofs.write(reinterpret_cast<const char *>(&size_i_to_j), sizeof(size_i_to_j));
-    // write i_to_j
-    ofs.write(reinterpret_cast<const char *>(i_to_j.data()), size_i_to_j * sizeof(NodeId));
-    // write size of j_to_i
-    size_t size_j_to_i = j_to_i.size();
-    ofs.write(reinterpret_cast<const char *>(&size_j_to_i), sizeof(size_j_to_i));
-    // write j_to_i
-    ofs.write(reinterpret_cast<const char *>(j_to_i.data()), size_j_to_i * sizeof(NodeId));
-    // write graph_database_name
-    size_t name_size = result.graph_data_name.size();
-    ofs.write(reinterpret_cast<const char *>(&name_size), sizeof(name_size));
-    ofs.write(result.graph_data_name.c_str(), name_size);
-    // write time
-    ofs.write(reinterpret_cast<const char *>(&result.time), sizeof(double));
-    // write distance
-    ofs.write(reinterpret_cast<const char *>(&result.distance), sizeof(double));
-    // write lower bound
-    ofs.write(reinterpret_cast<const char *>(&result.lower_bound), sizeof(double));
-    // write upper bound
-    ofs.write(reinterpret_cast<const char *>(&result.upper_bound), sizeof(double));
-    // valid flag
-    ofs.write(reinterpret_cast<const char *>(&result.valid), sizeof(bool));
-    ofs.close();
+    ged_detail::WriteGEDRecord(ofs, result);
+    if (!ofs) {
+        throw std::runtime_error("Error writing file: " + file_path);
+    }
 }
 
+/* Writes all results (the same record layout, one after the other) to <output_path><name>_ged_mapping.bin. */
 template <typename T>
 inline void GEDResultToBinary(const std::string &output_path, std::vector<GEDEvaluation<T>> &results) {
-    // set file path
     if (results.empty()) {
         std::cerr << "No results to save." << std::endl;
         return;
     }
-    const std::string graph_data_name = results[0].graph_data_name;
-    const std::string file_path = output_path + graph_data_name + "_ged_mapping.bin";
-    // create output target_path if it does not exist
+    const std::string file_path = output_path + results[0].graph_data_name + "_ged_mapping.bin";
     if (!std::filesystem::exists(output_path)) {
         std::filesystem::create_directories(output_path);
     }
-
-    // open binary file
-    std::ofstream ofs(file_path, std::ios::binary);
+    std::ofstream ofs(file_path, std::ios::binary | std::ios::trunc);
     if (!ofs) {
-        std::cerr << "Error opening file for writing: " << file_path << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for writing: " + file_path);
     }
     for (const auto& result : results) {
-        INDEX source_id = result.graph_ids.first;
-        INDEX target_id = result.graph_ids.second;
-        const std::vector<NodeId>& i_to_j = result.node_mapping.first;
-        const std::vector<NodeId>& j_to_i = result.node_mapping.second;
-        // write source_id and target_id
-        ofs.write(reinterpret_cast<const char *>(&source_id), sizeof(INDEX));
-        ofs.write(reinterpret_cast<const char *>(&target_id), sizeof(INDEX));
-        // write size of i_to_j
-        size_t size_i_to_j = i_to_j.size();
-        ofs.write(reinterpret_cast<const char *>(&size_i_to_j), sizeof(size_i_to_j));
-        // write i_to_j
-        ofs.write(reinterpret_cast<const char *>(i_to_j.data()), size_i_to_j * sizeof(NodeId));
-        // write size of j_to_i
-        size_t size_j_to_i = j_to_i.size();
-        ofs.write(reinterpret_cast<const char *>(&size_j_to_i), sizeof(size_j_to_i));
-        // write j_to_i
-        ofs.write(reinterpret_cast<const char *>(j_to_i.data()), size_j_to_i * sizeof(NodeId));
-        // write graph_database_name
-        size_t name_size = result.graph_data_name.size();
-        ofs.write(reinterpret_cast<const char *>(&name_size), sizeof(name_size));
-        ofs.write(result.graph_data_name.c_str(), name_size);
-        // write time
-        ofs.write(reinterpret_cast<const char *>(&result.time), sizeof(double));
-        // write distance
-        ofs.write(reinterpret_cast<const char *>(&result.distance), sizeof(double));
-        // write lower bound
-        ofs.write(reinterpret_cast<const char *>(&result.lower_bound), sizeof(double));
-        // write upper bound
-        ofs.write(reinterpret_cast<const char *>(&result.upper_bound), sizeof(double));
-        // valid flag
-        ofs.write(reinterpret_cast<const char *>(&result.valid), sizeof(bool));
+        ged_detail::WriteGEDRecord(ofs, result);
     }
-    ofs.close();
+    if (!ofs) {
+        throw std::runtime_error("Error writing file: " + file_path);
+    }
 }
 
-
+/* Reads the first record of input_path. Throws std::runtime_error if the file cannot be opened or is corrupt. */
 template<typename T>
 inline void BinaryToGEDResult(const std::string &input_path, const GraphData<T>& graph_data, GEDEvaluation<T> &result) {
-    // open binary file
     std::ifstream ifs(input_path, std::ios::binary);
     if (!ifs) {
-        std::cerr << "Error opening file for reading: " << input_path << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for reading: " + input_path);
     }
-    // read source_id and target_id
-    ifs.read(reinterpret_cast<char *>(&result.graph_ids.first), sizeof(INDEX));
-    ifs.read(reinterpret_cast<char *>(&result.graph_ids.second), sizeof(INDEX));
-    // read size of i_to_j
-    size_t size_i_to_j;
-    ifs.read(reinterpret_cast<char *>(&size_i_to_j), sizeof(size_i_to_j));
-    // read i_to_j
-    result.node_mapping.first.resize(size_i_to_j);
-    ifs.read(reinterpret_cast<char *>(result.node_mapping.first.data()), size_i_to_j * sizeof(NodeId));
-    // read size of j_to_i
-    size_t size_j_to_i;
-    ifs.read(reinterpret_cast<char *>(&size_j_to_i), sizeof(size_j_to_i));
-    // read j_to_i
-    result.node_mapping.second.resize(size_j_to_i);
-    ifs.read(reinterpret_cast<char *>(result.node_mapping.second.data()), size_j_to_i * sizeof(NodeId));
-    // read graph_database_name
-    size_t name_size;
-    ifs.read(reinterpret_cast<char *>(&name_size), sizeof(name_size));
-    result.graph_data_name.resize(name_size);
-    ifs.read(&result.graph_data_name[0], name_size);
-    // read time
-    ifs.read(reinterpret_cast<char *>(&result.time), sizeof(double));
-    // read distance
-    ifs.read(reinterpret_cast<char *>(&result.distance), sizeof(double));
-    // read lower bound
-    ifs.read(reinterpret_cast<char *>(&result.lower_bound), sizeof(double));
-    // read upper bound
-    ifs.read(reinterpret_cast<char *>(&result.upper_bound), sizeof(double));
-    // set graphs
-    result.graphs.first = const_cast<T*>(&(graph_data.graphData[result.graph_ids.first]));
-    result.graphs.second = const_cast<T*>(&(graph_data.graphData[result.graph_ids.second]));
-    // read valid flag
-    ifs.read(reinterpret_cast<char *>(&result.valid), sizeof(bool));
-    ifs.close();
+    ged_detail::ReadGEDRecord(ifs, input_path, graph_data, result);
 }
 
+/* Appends every record of input_path to results. Throws std::runtime_error if the file cannot be opened or is
+ * corrupt (truncated, ids or map sizes that do not fit graph_data).
+ */
 template<typename T>
 void BinaryToGEDResult(const std::string &input_path, const GraphData<T>& graph_data, std::vector<GEDEvaluation<T>> &results) {
-    // open binary file
     std::ifstream ifs(input_path, std::ios::binary);
     if (!ifs) {
-        std::cerr << "Error opening file for reading: " << input_path << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for reading: " + input_path);
     }
-    while (ifs.peek() != EOF) {
+    while (ifs.peek() != std::char_traits<char>::eof()) {
         GEDEvaluation<T> result;
-        // read source_id and target_id
-        ifs.read(reinterpret_cast<char *>(&result.graph_ids.first), sizeof(result.graph_ids.first));
-        ifs.read(reinterpret_cast<char *>(&result.graph_ids.second), sizeof(result.graph_ids.second));
-        // read size of i_to_j
-        size_t size_i_to_j;
-        ifs.read(reinterpret_cast<char *>(&size_i_to_j), sizeof(size_i_to_j));
-        // read i_to_j
-        result.node_mapping.first.resize(size_i_to_j);
-        ifs.read(reinterpret_cast<char *>(result.node_mapping.first.data()), size_i_to_j * sizeof(NodeId));
-        // read size of j_to_i
-        size_t size_j_to_i;
-        ifs.read(reinterpret_cast<char *>(&size_j_to_i), sizeof(size_j_to_i));
-        // read j_to_i
-        result.node_mapping.second.resize(size_j_to_i);
-        ifs.read(reinterpret_cast<char *>(result.node_mapping.second.data()), size_j_to_i * sizeof(NodeId));
-        // read graph_database_name
-        size_t name_size;
-        ifs.read(reinterpret_cast<char *>(&name_size), sizeof(name_size));
-        result.graph_data_name.resize(name_size);
-        ifs.read(&result.graph_data_name[0], name_size);
-        // read time
-        ifs.read(reinterpret_cast<char *>(&result.time), sizeof(result.time));
-        // read distance
-        ifs.read(reinterpret_cast<char *>(&result.distance), sizeof(result.distance));
-        // read lower bound
-        ifs.read(reinterpret_cast<char *>(&result.lower_bound), sizeof(result.lower_bound));
-        // read upper bound
-        ifs.read(reinterpret_cast<char *>(&result.upper_bound), sizeof(result.upper_bound));
-        // set graphs
-        result.graphs.first = const_cast<T*>(&(graph_data.graphData[result.graph_ids.first]));
-        result.graphs.second = const_cast<T*>(&(graph_data.graphData[result.graph_ids.second]));
-        // read valid flag
-        ifs.read(reinterpret_cast<char *>(&result.valid), sizeof(result.valid));
-
-        // push back result
-        results.push_back(result);
+        ged_detail::ReadGEDRecord(ifs, input_path, graph_data, result);
+        results.push_back(std::move(result));
     }
-    ifs.close();
 }
 
+/* Reads all per-pair result files of the dataset search_string ("<name>_<i>_<j>_ged_mapping.bin", searched
+ * recursively below input_path) and sorts them by graph ids, one result per pair (the last one read wins).
+ */
 template<typename T>
 void MergeBinaries(const std::string& input_path, const std::string& search_string, const GraphData<T>& graph_data, std::vector<GEDEvaluation<T>> &results) {
-    // read all mappings from binary files in the input path (search all paths in input_path with .bin extension and search_string in the filename)
+    const std::string name = ged_detail::DatasetNameFromSearchString(search_string);
+    std::vector<std::filesystem::path> files;
     for (const auto& entry : std::filesystem::recursive_directory_iterator(input_path)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".bin") {
-            if (entry.path().extension() == ".bin" && entry.path().filename().string().find(search_string) != std::string::npos) {
-                BinaryToGEDResult(entry.path().string(), graph_data, results);
-            }
+        if (entry.is_regular_file() && ged_detail::IsPairResultFile(entry.path(), name)) {
+            files.push_back(entry.path());
         }
     }
-    // sort results by graph ids (first, second)
-    std::ranges::sort(results, [](const GEDEvaluation<T>& a, const GEDEvaluation<T>& b) {
-        if (a.graph_ids.first != b.graph_ids.first) {
-            return a.graph_ids.first < b.graph_ids.first;
-        }
-        return a.graph_ids.second < b.graph_ids.second;
-    });
+    // a fixed order, so that "the last record wins" does not depend on the directory iteration order
+    std::ranges::sort(files);
+    for (const auto& file : files) {
+        BinaryToGEDResult(file.string(), graph_data, results);
+    }
+    ged_detail::SortAndDeduplicate(results);
 }
 
+/* Writes source_id,target_id,lower_bound,upper_bound,approximated_distance,time,valid (C4-19: the header had
+ * spaces after the commas and there was no valid column).
+ */
 template<typename T>
 inline void CSVFromGEDResults(const std::string &results_path, const std::vector<GEDEvaluation<T>> &results) {
-    // write distance csv file source_id, target_id, distance
-    std::ofstream distance_ofs(results_path, std::ios::out);
+    std::ofstream distance_ofs(results_path, std::ios::out | std::ios::trunc);
     if (!distance_ofs) {
-        std::cerr << "Error opening file for writing: " << results_path << std::endl;
-        return;
+        throw std::runtime_error("Error opening file for writing: " + results_path);
     }
-    // Write Header source_id, target_id, lower_bound, upper_bound, distance
-    distance_ofs << "source_id, target_id, lower_bound, upper_bound, approximated distance, time" << std::endl;
+    distance_ofs << "source_id,target_id,lower_bound,upper_bound,approximated_distance,time,valid\n";
     for (const auto& result : results) {
-        distance_ofs << result.graph_ids.first << "," << result.graph_ids.second << "," << result.lower_bound << "," << result.upper_bound << "," << result.distance << "," << result.time << std::endl;
+        distance_ofs << result.graph_ids.first << "," << result.graph_ids.second << "," << result.lower_bound << "," << result.upper_bound << "," << result.distance << "," << result.time << "," << (result.valid ? 1 : 0) << '\n';
     }
-    distance_ofs.close();
 }
 
+/* Merges the per-pair results in tmp_path into <results_path><name>_ged_mapping.bin (existing results there are
+ * kept; a pair present in both is taken from tmp_path, the newer one), then deletes the merged per-pair files.
+ * Only files of exactly this dataset are read and deleted (see ged_detail::IsPairResultFile).
+ */
 template<typename T>
 void MergeGEDResults(const std::string &tmp_path, const std::string &results_path, const std::string& search_string, const GraphData<T>& graph_data) {
-    // Merge all mappings in tmp folder
+    std::vector<GEDEvaluation<T>> merged;
+    const std::string merged_file = results_path + graph_data.GetName() + "_ged_mapping.bin";
+    if (std::filesystem::exists(merged_file)) {
+        BinaryToGEDResult(merged_file, graph_data, merged);
+    }
     std::vector<GEDEvaluation<T>> tmp_results;
     MergeBinaries(tmp_path, search_string, graph_data, tmp_results);
-    // Load existing results from the results_path
-    std::vector<GEDEvaluation<T>> existing_results;
-    if (std::filesystem::exists(results_path + graph_data.GetName() + "_ged_mapping.bin")) {
-        const std::string path = results_path + graph_data.GetName() + "_ged_mapping.bin";
-        BinaryToGEDResult(path, graph_data, existing_results);
-    }
-    // append tmp_results to existing results if not already present
-    for (const auto& tmp_result : tmp_results) {
-        auto it = std::ranges::find_if(existing_results, [&tmp_result](const GEDEvaluation<T>& res) {
-            return res.graph_ids == tmp_result.graph_ids;
-        });
-        if (it == existing_results.end()) {
-            existing_results.push_back(tmp_result);
-        }
-    }
-    // sort final results by graph ids (first, second)
-    std::ranges::sort(existing_results, [](const GEDEvaluation<T>& a, const GEDEvaluation<T>& b) {
-        if (a.graph_ids.first != b.graph_ids.first) {
-            return a.graph_ids.first < b.graph_ids.first;
-        }
-        return a.graph_ids.second < b.graph_ids.second;
-    });
+    merged.reserve(merged.size() + tmp_results.size());
+    std::move(tmp_results.begin(), tmp_results.end(), std::back_inserter(merged));
+    ged_detail::SortAndDeduplicate(merged);
 
     // Save final result
-    GEDResultToBinary(results_path, existing_results);
-    // remove all databasename related files in tmp folder
-    for (const auto& entry : std::filesystem::directory_iterator(tmp_path)) {
-        if (entry.path().string().find(graph_data.GetName() + "_") != std::string::npos) {
-            std::filesystem::remove(entry.path());
+    GEDResultToBinary(results_path, merged);
+    // remove the merged per-pair files of this dataset (the same files MergeBinaries read)
+    const std::string name = ged_detail::DatasetNameFromSearchString(search_string);
+    std::vector<std::filesystem::path> to_remove;
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(tmp_path)) {
+        if (entry.is_regular_file() && ged_detail::IsPairResultFile(entry.path(), name)) {
+            to_remove.push_back(entry.path());
         }
     }
+    for (const auto& file : to_remove) {
+        std::filesystem::remove(file);
+    }
 }
-
-
-
-
 
 #endif //GED_FUNCTIONS_H

@@ -561,6 +561,113 @@ TEST(GEDResultValidity, CreateAllEditPathsSkipsInvalidAndAcceptsNonUnitCosts) {
     EXPECT_EQ(paths.size(), expected + 2); // ops + 1 graphs per path
 }
 
+// ---------------------------------------------------------------- P-44: result files
+
+TEST(GEDResultFiles, PairFileNamesMatchExactly) {
+    using ged_detail::IsPairResultFile;
+    EXPECT_TRUE(IsPairResultFile("/x/PTC_0_1_ged_mapping.bin", "PTC"));
+    EXPECT_TRUE(IsPairResultFile("PTC_12_345_ged_mapping.bin", "PTC"));
+    EXPECT_FALSE(IsPairResultFile("PTC_MR_0_1_ged_mapping.bin", "PTC"));
+    EXPECT_TRUE(IsPairResultFile("PTC_MR_0_1_ged_mapping.bin", "PTC_MR"));
+    EXPECT_FALSE(IsPairResultFile("PTC_ged_mapping.bin", "PTC")); // the merged file
+    EXPECT_FALSE(IsPairResultFile("/data/PTC_tmp/other.bin", "PTC"));
+    EXPECT_FALSE(IsPairResultFile("PTC_0__ged_mapping.bin", "PTC"));
+    EXPECT_FALSE(IsPairResultFile("PTC_0_1_ged_mapping.bin.bak", "PTC"));
+}
+
+TEST(GEDResultFiles, MergeKeepsOtherDatasetsWithACommonPrefix) {
+    // C4-11: merging PTC used to ingest and then delete the PTC_MR files
+    auto ptc = SmallDataset();
+    ptc.SetName("PTC");
+    auto ptc_mr = SmallDataset();
+    ptc_mr.SetName("PTC_MR");
+    const std::string tmp = libgraph_test::OutDir("ged_merge_prefix/PTC_tmp");
+    const std::string out = libgraph_test::OutDir("ged_merge_prefix_out");
+    auto a = Result(ptc, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 1);
+    auto b = Result(ptc, 1, 2, {Nodes{0, 1, 2, 3}, Nodes{0, 1, 2, 3, DUMMY}}, 2);
+    auto c = Result(ptc_mr, 0, 2, {Nodes{0, 1, 2}, Nodes{0, 1, 2, DUMMY, DUMMY}}, 3);
+    GEDResultToBinary(tmp, a);
+    GEDResultToBinary(tmp, b);
+    GEDResultToBinary(tmp, c);
+    MergeGEDResults(tmp, out, "PTC", ptc);
+    EXPECT_TRUE(std::filesystem::exists(tmp + "PTC_MR_0_2_ged_mapping.bin"));
+    EXPECT_FALSE(std::filesystem::exists(tmp + "PTC_0_1_ged_mapping.bin"));
+    std::vector<GEDEvaluation<UDataGraph>> merged;
+    BinaryToGEDResult(out + "PTC_ged_mapping.bin", ptc, merged);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_EQ(merged[0].graph_ids, (std::pair<INDEX, INDEX>{0, 1}));
+    EXPECT_EQ(merged[1].graph_ids, (std::pair<INDEX, INDEX>{1, 2}));
+    EXPECT_EQ(merged[1].node_mapping, b.node_mapping);
+    EXPECT_TRUE(merged[1].valid);
+}
+
+TEST(GEDResultFiles, RerunAfterCrashGivesNoDuplicates) {
+    // C4-12: per-pair files were opened in append mode and the merge kept the first (stale) record
+    auto data = SmallDataset();
+    const std::string tmp = libgraph_test::OutDir("ged_rerun_tmp");
+    const std::string out = libgraph_test::OutDir("ged_rerun_out");
+    auto old_result = Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 5);
+    GEDResultToBinary(tmp, old_result);
+    MergeGEDResults(tmp, out, "TOY", data);
+    // a rerun recomputes the pair (twice, as after a crash) and another one
+    auto new_result = old_result;
+    new_result.distance = 4;
+    GEDResultToBinary(tmp, new_result);
+    GEDResultToBinary(tmp, new_result);
+    std::vector<GEDEvaluation<UDataGraph>> single;
+    BinaryToGEDResult(tmp + "TOY_0_1_ged_mapping.bin", data, single);
+    EXPECT_EQ(single.size(), 1u);
+    auto other = Result(data, 0, 2, {Nodes{0, 1, 2}, Nodes{0, 1, 2, DUMMY, DUMMY}}, 2);
+    GEDResultToBinary(tmp, other);
+    MergeGEDResults(tmp, out, "TOY", data);
+    std::vector<GEDEvaluation<UDataGraph>> merged;
+    BinaryToGEDResult(out + "TOY_ged_mapping.bin", data, merged);
+    ASSERT_EQ(merged.size(), 2u);
+    EXPECT_EQ(merged[0].graph_ids, (std::pair<INDEX, INDEX>{0, 1}));
+    EXPECT_EQ(merged[0].distance, 4); // the recomputed result wins
+    EXPECT_EQ(merged[1].graph_ids, (std::pair<INDEX, INDEX>{0, 2}));
+}
+
+TEST(GEDResultFiles, CorruptFilesThrow) {
+    auto data = SmallDataset();
+    const std::string tmp = libgraph_test::OutDir("ged_corrupt");
+    auto r = Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 1);
+    GEDResultToBinary(tmp, r);
+    const std::string file = tmp + "TOY_0_1_ged_mapping.bin";
+    std::vector<GEDEvaluation<UDataGraph>> results;
+    ASSERT_NO_THROW(BinaryToGEDResult(file, data, results));
+    // truncated
+    std::filesystem::resize_file(file, std::filesystem::file_size(file) - 3);
+    results.clear();
+    EXPECT_THROW(BinaryToGEDResult(file, data, results), std::runtime_error);
+    // ids of another (bigger) dataset
+    auto big = SmallDataset();
+    const UDataGraph extra = big.graphData[2]; // a copy: add() may reallocate graphData
+    big.add(extra);
+    big.add(extra);
+    auto foreign = Result(big, 0, 4, {Nodes{0, 1, 2}, Nodes{0, 1, 2, DUMMY, DUMMY}}, 1);
+    GEDResultToBinary(tmp, foreign);
+    EXPECT_THROW(BinaryToGEDResult(tmp + "TOY_0_4_ged_mapping.bin", data, results), std::runtime_error);
+    EXPECT_THROW(BinaryToGEDResult(tmp + "missing.bin", data, results), std::runtime_error);
+}
+
+TEST(GEDResultFiles, CsvHeaderAndValidColumn) {
+    auto data = SmallDataset();
+    const std::string out = libgraph_test::OutDir("ged_csv");
+    std::vector<GEDEvaluation<UDataGraph>> results{
+        Result(data, 0, 1, {Nodes{1, 0, DUMMY}, Nodes{1, 0, DUMMY, DUMMY}}, 1),
+        Result(data, 0, 2, {Nodes{1, 1, 2}, Nodes{1, 2, 2, DUMMY, DUMMY}}, 2)};
+    CSVFromGEDResults(out + "d.csv", results);
+    std::ifstream in(out + "d.csv");
+    std::string header, row1, row2;
+    std::getline(in, header);
+    std::getline(in, row1);
+    std::getline(in, row2);
+    EXPECT_EQ(header, "source_id,target_id,lower_bound,upper_bound,approximated_distance,time,valid");
+    EXPECT_EQ(row1.substr(row1.rfind(',') + 1), "1");
+    EXPECT_EQ(row2.substr(row2.rfind(',') + 1), "0");
+}
+
 // ---------------------------------------------------------------- P-27: hash
 
 TEST(GEDHash, EdgesThatUsedToCollide) {
