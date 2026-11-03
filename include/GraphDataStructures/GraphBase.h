@@ -613,9 +613,16 @@ inline void GraphStruct::create_graph(const std::string& name, INDEX size, const
     this->SetName(name);
     this->_nodes = size;
     this->_edges = 0;
-    this->SetLabels(&labels);
+    // allocate the adjacency first: the label update below iterates over it
     this->_graph = std::vector<std::vector<INDEX>>(nodes(), std::vector<INDEX>());
     this->_degrees = std::vector<INDEX>(nodes(), 0);
+    if (labels.empty()) {
+        this->_labels.clear();
+        this->update_node_label_information(); // sets labelType = UNLABELED
+    }
+    else {
+        this->SetLabels(&labels);
+    }
 }
 
 
@@ -626,6 +633,21 @@ inline void GraphStruct::update_graph_struct() {
 /// Initialize labeled _graph using the label type
 /// \param label
 inline void GraphStruct::update_node_label_information() {
+    // rebuild from scratch (the structures used to be appended to on every call)
+    this->labeledMapGraph.clear();
+    this->labeledDegreeMap.clear();
+    this->labeledVectorGraph.clear();
+    this->labeledDegreeVector.clear();
+    // invariant: _labels is either empty (unlabeled graph) or has one entry per node
+    if (this->_labels.empty()) {
+        this->labelType = LABEL_TYPE::UNLABELED;
+        this->labelMap.clear();
+        this->labelFrequencyMap.clear();
+        this->labelMappingPair.first.clear();
+        this->labelMappingPair.second.clear();
+        this->_labelSet.clear();
+        return;
+    }
     // save original labels in mapping
     this->labelMap = GraphFunctions::GetGraphLabelMap(_labels);
     this->labelFrequencyMap = GraphFunctions::GetLabelFrequency(labelMap);
@@ -647,19 +669,13 @@ inline void GraphStruct::update_node_label_information() {
     // If there are more than 10 labels use dense representation otherwise sparse (map vs vector)
     if (GetNumLabels() >= 10){
         labelType = LABEL_TYPE::LABELED_DENSE;
-        this->labeledMapGraph.resize(nodes(),std::unordered_map<Label, Nodes>{});
-        this->labeledDegreeMap.resize(nodes(), std::unordered_map<Label, INDEX>{});
+        this->labeledMapGraph.assign(nodes(), std::unordered_map<Label, Nodes>{});
+        this->labeledDegreeMap.assign(nodes(), std::unordered_map<Label, INDEX>{});
     }
     else{
         labelType = LABEL_TYPE::LABELED_SPARSE;
-        this->labeledVectorGraph.resize( nodes(), std::vector<std::vector<INDEX>>());
-        for (NodeId Id = 0; Id < nodes(); ++Id) {
-            this->labeledVectorGraph[Id].resize(GetNumLabels(), std::vector<INDEX>{});
-        }
-        this->labeledDegreeVector.resize(nodes(), std::vector<INDEX>());
-        for (NodeId Id = 0; Id < nodes(); ++Id) {
-            this->labeledDegreeVector[Id].resize(GetNumLabels(), 0);
-        }
+        this->labeledVectorGraph.assign(nodes(), std::vector<std::vector<INDEX>>(GetNumLabels()));
+        this->labeledDegreeVector.assign(nodes(), std::vector<INDEX>(GetNumLabels(), 0));
     }
 
     //set labels of neighbor Nodes
@@ -847,6 +863,10 @@ inline const Labels& GraphStruct::labels() const {
 /// \param nodeId
 /// \return
 inline Label GraphStruct::label(NodeId nodeId) const{
+    // unlabeled graphs (empty _labels) report the default label 0 for every node
+    if (_labels.empty()) {
+        return 0;
+    }
     return _labels[nodeId];
 }
 
@@ -1204,7 +1224,7 @@ inline void GraphStruct::write_graph_nodes(const std::string & graphPath, const 
 /// \param labels
 inline void GraphStruct::SetLabels(const Labels* labels) {
     // return an error if the number of nodes does not coincide with the labels
-    if (labels->size() == this->_graph.size()){
+    if (labels->size() == this->nodes()){
         this->_labels = *labels;
         update_node_label_information();
     }
@@ -1954,7 +1974,10 @@ inline INDEX GraphStruct::AddNodes(const INDEX number) {
         this->_graph.emplace_back();
         this->_degrees.emplace_back(0);
         ++this->_nodes;
-        this->_labels.emplace_back(0); // default label 0
+        // keep the invariant: _labels is empty (unlabeled) or has one entry per node
+        if (!this->_labels.empty()) {
+            this->_labels.emplace_back(0); // default label 0
+        }
     }
     // if nodes are added the _graph is not connected anymore
     if (number > 0) {
@@ -1965,13 +1988,22 @@ inline INDEX GraphStruct::AddNodes(const INDEX number) {
 }
 
 inline INDEX GraphStruct::AddNodes(const INDEX number, const std::vector<Label>& labels) {
-    GraphStruct::AddNodes(number);
-    // If the label vector matches the number of nodes
-    if (labels.size() == number) {
-        for (INDEX i = 0; i < number; ++i) {
-            this->_labels[this->_nodes - number + i] = labels[i];
-        }
+    // If the label vector does not match the number of nodes the labels are ignored
+    if (labels.size() != number || number == 0) {
+        return GraphStruct::AddNodes(number);
     }
+    const INDEX old_nodes = this->nodes();
+    for (INDEX i = 0; i < number; ++i) {
+        this->_graph.emplace_back();
+        this->_degrees.emplace_back(0);
+        ++this->_nodes;
+    }
+    this->_is_connected = false;
+    // an unlabeled graph becomes labeled: the existing nodes get the default label 0
+    if (this->_labels.empty()) {
+        this->_labels.assign(old_nodes, 0);
+    }
+    this->_labels.insert(this->_labels.end(), labels.begin(), labels.end());
     // node data is only used in the child class GraphLabeledBase
     this->update_graph_struct();
     return static_cast<INDEX>(this->_graph.size()) - 1;
@@ -2026,7 +2058,9 @@ inline void GraphStruct::RemoveNode(const NodeId nodeId) {
     }
     this->_graph.erase(this->_graph.begin() + nodeId);
     this->_degrees.erase(this->_degrees.begin() + nodeId);
-    this->_labels.erase(this->_labels.begin() + nodeId);
+    if (!this->_labels.empty()) {
+        this->_labels.erase(this->_labels.begin() + nodeId);
+    }
     this->update_graph_struct();
 }
 
@@ -2037,6 +2071,10 @@ inline void GraphStruct::RemoveNodes(const std::vector<NodeId> &nodeIds) {
 }
 
 inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel) {
+    // an unlabeled graph becomes labeled: all other nodes get the default label 0
+    if (this->_labels.empty()) {
+        this->_labels.assign(this->nodes(), 0);
+    }
     this->_labels[nodeId] = newLabel;
     // TODO make the update more efficient (based on update event)
     this->update_node_label_information();
