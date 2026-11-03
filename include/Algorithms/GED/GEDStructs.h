@@ -488,8 +488,6 @@ struct EditPath {
 
     T* source_graph = nullptr;
     T* target_graph = nullptr;
-    // compute (and cache) the connectivity of every step graph; set by get_edit_path from connected_only
-    bool compute_connectivity = false;
 
     // tmp variables
     std::vector<NodeId> source_to_current = std::vector<NodeId>();

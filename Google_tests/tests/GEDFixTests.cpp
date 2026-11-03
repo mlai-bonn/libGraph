@@ -294,8 +294,8 @@ TEST(GEDEditPath, UnlabeledToLabeledRelabelsLikeGEDLIB) {
     EXPECT_TRUE(ops.empty());
 }
 
-TEST(GEDEditPath, ConnectivityIsOnlyComputedWhenAsked) {
-    // P-14 (GED side): an empty source graph used to crash in GetConnectivity
+TEST(GEDEditPath, EmptySourceGraph) {
+    // C4-14: an empty source graph used to crash in GetConnectivity
     GraphStruct g1("A", (INDEX) 0);
     GraphStruct g2("B", (INDEX) 2);
     g2.AddEdge(0, 1);
@@ -559,6 +559,40 @@ TEST(GEDResultValidity, CreateAllEditPathsSkipsInvalidAndAcceptsNonUnitCosts) {
     }
     GraphData<UDataGraph> paths(GraphFormat::BGF, out + "TOY_edit_paths.bgf");
     EXPECT_EQ(paths.size(), expected + 2); // ops + 1 graphs per path
+}
+
+TEST(GEDResultValidity, ConnectedOnlyKeepsGraphsAfterIsolatedNodeDeletion) {
+    // C4-05: after "delete edge (1,2)" the cache said "disconnected" and kept saying so after node 2 was
+    // deleted, so connected_only dropped the connected graph; K8 (core) invalidates it on every mutator
+    GraphData<UDataGraph> data;
+    data.SetName("CONN");
+    UDataGraph path;
+    path.set_edge_data_names({{"label", 0}});
+    path.set_node_data_names({{"label", 0}});
+    path.AddNodes(3, {0, 0, 0}, {{0}, {0}, {0}});
+    path.AddEdge(0, 1, std::vector<double>{0}, true);
+    path.AddEdge(1, 2, std::vector<double>{0}, true);
+    UDataGraph edge;
+    edge.set_edge_data_names({{"label", 0}});
+    edge.set_node_data_names({{"label", 0}});
+    edge.AddNodes(2, {0, 0}, {{0}, {0}});
+    edge.AddEdge(0, 1, std::vector<double>{0}, true);
+    data.add(path);
+    data.add(edge);
+    auto result = Result(data, 0, 1, {Nodes{0, 1, DUMMY}, Nodes{0, 1}}, 2);
+    ASSERT_TRUE(result.valid);
+    const std::string out = libgraph_test::OutDir("ged_connected_only");
+    CreateAllEditPaths(std::vector<GEDEvaluation<UDataGraph>>{result}, data, out, 1, true,
+                       {EditPathStrategy::DeleteEdges, EditPathStrategy::DeleteNodes});
+    GraphData<UDataGraph> written(GraphFormat::BGF, out + "CONN_edit_paths.bgf");
+    ASSERT_EQ(written.size(), 2u); // step 0 (the path) and step 2 (the edge); step 1 is disconnected
+    // (GraphData sorts the loaded graphs, so compare without order)
+    std::vector<INDEX> sizes{written.graphData[0].nodes(), written.graphData[1].nodes()};
+    std::sort(sizes.begin(), sizes.end());
+    EXPECT_EQ(sizes, (std::vector<INDEX>{2, 3}));
+    std::vector<std::string> names{written.graphData[0].GetName(), written.graphData[1].GetName()};
+    std::sort(names.begin(), names.end());
+    EXPECT_EQ(names, (std::vector<std::string>{"CONN_0_1_0", "CONN_0_1_2"})); // step-indexed names (C4-06)
 }
 
 // ---------------------------------------------------------------- P-44: result files

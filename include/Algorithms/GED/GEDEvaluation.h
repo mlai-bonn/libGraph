@@ -279,10 +279,10 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
             throw std::invalid_argument("get_edit_path: inconsistent node mapping: " + error);
         }
     }
-    // connected_only does not change the path itself: CreateAllEditPaths filters the disconnected graphs.
-    // Here it only decides whether the connectivity of every step graph is computed (and cached).
+    // connected_only does not change the path itself: CreateAllEditPaths filters the disconnected graphs, with
+    // GetConnectivity(), whose cache every mutator invalidates (K8). No connectivity is computed per step (C4-14).
+    (void) connected_only;
     bool delete_isolated_nodes = false;
-    edit_path.compute_connectivity = connected_only;
     edit_path.total_costs = distance;
     edit_path.edit_operations.clear();
     get_edit_operations(edit_path.edit_operations);
@@ -291,11 +291,6 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
     // add first graph to edit path graphs
     edit_path.source_graph = graphs.first;
     edit_path.target_graph = graphs.second;
-    if (connected_only) {
-        // GetConnectivity cannot handle 0-node graphs (C4-14)
-        if (edit_path.source_graph->nodes() > 0) edit_path.source_graph->GetConnectivity();
-        if (edit_path.target_graph->nodes() > 0) edit_path.target_graph->GetConnectivity();
-    }
 
     edit_path.edit_path_graphs.clear();
     // every operation adds exactly one graph: no reallocation (each one copies all graphs while T has no
@@ -478,9 +473,6 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
     // new graph after deleting the edge: one copy of the last graph, changed in place (C4-13)
     T& new_graph = edit_path.PushStep();
     new_graph.RemoveEdge(current_i, current_j);
-    if (edit_path.compute_connectivity) {
-        new_graph.GetConnectivity();
-    }
     edit_path.Record(operation, current_operation);
 
     // if an edge deletion creates an isolated node, delete the node next
@@ -600,9 +592,6 @@ inline void GEDEvaluation<T>::add_edge(EditPath<T> &edit_path, const EditOperati
     T& new_graph = edit_path.PushStep();
     const std::vector<double>& edge_features = edit_path.target_graph->GetEdgeData(EDGE(target_i, target_j));
     new_graph.AddEdge(current_i, current_j, edge_features, true);
-    if (edit_path.compute_connectivity) {
-        new_graph.GetConnectivity();
-    }
     edit_path.Record(operation, current_operation);
 }
 
