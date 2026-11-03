@@ -2,11 +2,18 @@
 // Created by florian on 24.10.23.
 //
 
-#ifndef GOOGLE_TESTS_GRAPHCLASSTEST_H
-#define GOOGLE_TESTS_GRAPHCLASSTEST_H
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
 
 #include <gtest/gtest.h>
-#include "GraphDataStructures/GraphBase.h"
+
+#include "libGraph.h"
+#include "test_utils.h"
 
 TEST(GraphConstructorTestSuite, ExampleDefaultGraphConstructor){
     GraphStruct graph = GraphStruct();
@@ -16,38 +23,38 @@ TEST(GraphConstructorTestSuite, ExampleDefaultGraphConstructor){
 }
 
 TEST(GraphConstructorTestSuite, ExampleGraphConstructor){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
     EXPECT_EQ(graph.nodes(), 10);
     EXPECT_EQ(graph.edges(), 0);
 }
 
 TEST(GraphNodesTestSuite, ExampleAddNode){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_node();
+    graph.AddNode();
 
     EXPECT_EQ(graph.nodes(), 11);
     EXPECT_EQ(graph.edges(), 0);
 }
 
 TEST(GraphNodesTestSuite, ExampleAddNodes){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_node(10);
+    graph.AddNodes(10);
 
     EXPECT_EQ(graph.nodes(), 20);
     EXPECT_EQ(graph.edges(), 0);
 }
 
 TEST(GraphEdgesTestSuite, ExampleAddEdge){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_edge(0, 1);
+    graph.AddEdge(0, 1);
 
     EXPECT_EQ(graph.nodes(), 10);
     EXPECT_EQ(graph.edges(), 1);
-    EXPECT_EQ(graph.edge(0, 1), true);
+    EXPECT_EQ(graph.IsEdge(0, 1), true);
     EXPECT_EQ(graph.degree(0), 1);
     EXPECT_EQ(graph.degree(1), 1);
     for (int i = 2; i < graph.nodes(); ++i) {
@@ -55,13 +62,13 @@ TEST(GraphEdgesTestSuite, ExampleAddEdge){
     }
 }
 TEST(GraphEdgesTestSuite, ExampleAddEdgeNoCheck){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_edge(0, 1, false);
+    graph.AddEdge(0, 1, false);
 
     EXPECT_EQ(graph.nodes(), 10);
     EXPECT_EQ(graph.edges(), 1);
-    EXPECT_EQ(graph.edge(0, 1), true);
+    EXPECT_EQ(graph.IsEdge(0, 1), true);
     EXPECT_EQ(graph.degree(0), 1);
     EXPECT_EQ(graph.degree(1), 1);
     for (int i = 2; i < graph.nodes(); ++i) {
@@ -70,37 +77,37 @@ TEST(GraphEdgesTestSuite, ExampleAddEdgeNoCheck){
 }
 
 TEST(GraphEdgesTestSuite, ExampleRemoveEdge){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_edge(0, 1);
-    graph.remove_edge(0, 1);
+    graph.AddEdge(0, 1);
+    graph.RemoveEdge(0, 1);
 
     EXPECT_EQ(graph.nodes(), 10);
     EXPECT_EQ(graph.edges(), 0);
-    EXPECT_EQ(graph.edge(0, 1), false);
+    EXPECT_EQ(graph.IsEdge(0, 1), false);
     for (int i = 0; i < graph.nodes(); ++i) {
         EXPECT_EQ(graph.degree(i), 0);
     }
 }
 
 TEST(GraphEdgesTestSuite, ExampleCopy){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
     GraphStruct copy = graph;
-    copy.add_edge(0, 1);
+    copy.AddEdge(0, 1);
     EXPECT_EQ(graph.nodes(), 10);
     EXPECT_EQ(graph.edges(), 0);
     EXPECT_EQ(copy.nodes(), 10);
     EXPECT_EQ(copy.edges(), 1);
-    graph.add_edge(1,2);
+    graph.AddEdge(1,2);
     EXPECT_EQ(graph.edges(), 1);
     EXPECT_EQ(copy.edges(), 1);
 }
 
 TEST(GraphIteratorsTestSuite, ExampleIterateOverNodes){
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_edge(0, 1);
+    graph.AddEdge(0, 1);
 
     int counter = 0;
     for (auto node : graph){
@@ -110,18 +117,18 @@ TEST(GraphIteratorsTestSuite, ExampleIterateOverNodes){
 }
 
 TEST(GraphIteratorsTestSuite, ExampleEdgeIterator){
-    GraphStruct no_edges = GraphStruct(100, {});
+    GraphStruct no_edges = GraphStruct("g", (INDEX) 100);
     int counter = 0;
     // Iterate over edges
     for (auto edge = no_edges.first_edge(); edge != no_edges.last_edge(); ++edge) {
         ++counter;
     }
 
-    GraphStruct graph = GraphStruct(10, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) 10);
 
-    graph.add_edge(0, 1);
-    graph.add_edge(0, 2);
-    graph.add_edge(8, 9);
+    graph.AddEdge(0, 1);
+    graph.AddEdge(0, 2);
+    graph.AddEdge(8, 9);
 
 
 
@@ -142,9 +149,11 @@ TEST(GraphIteratorsTestSuite, ExampleEdgeIterator){
     }
 }
 
-TEST(GraphIteratorsTestSuite, ExampleRuntimeIterator){
+// Benchmark (100M nodes, several GB of memory, too heavy for CI and sanitizer runs).
+// Run explicitly with --gtest_also_run_disabled_tests --gtest_filter='*ExampleRuntimeIterator'.
+TEST(GraphIteratorsTestSuite, DISABLED_ExampleRuntimeIterator){
     INDEX graph_size = 100000000;
-    GraphStruct graph = GraphStruct(graph_size, {});
+    GraphStruct graph = GraphStruct("g", (INDEX) (graph_size));
 
     // iterator runtime for nodes
     auto start = std::chrono::high_resolution_clock::now();
@@ -169,7 +178,7 @@ TEST(GraphIteratorsTestSuite, ExampleRuntimeIterator){
     std::mt19937_64 generator(0);
     for (int i = 0; i < 1000; ++i) {
         for (int j = 0; j < 100; ++j) {
-            graph.add_edge(i, std::uniform_int_distribution<NodeId>(0, graph_size - 1)(generator));
+            graph.AddEdge(i, std::uniform_int_distribution<NodeId>(0, graph_size - 1)(generator));
         }
     }
     EXPECT_EQ(graph.edges(), 100000);
@@ -251,4 +260,3 @@ TEST(GraphIteratorsTestSuite, ExampleRuntimeIterator){
 }
 
 
-#endif //GOOGLE_TESTS_GRAPHCLASSTEST_H
