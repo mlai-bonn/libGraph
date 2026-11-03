@@ -437,3 +437,26 @@ TEST(CoreGraphExtended, ResetAfterGrowthMarksNothingVisited) {
     std::vector<std::vector<NodeId>> components;
     EXPECT_EQ(GraphAlgorithms::GetConnectedComponents(g, components), 2);
 }
+
+// ---------------------------------------------------------------- P-30: CheckTree
+
+TEST(CoreCheckTree, ClassifiesSmallGraphs) {
+    EXPECT_FALSE(GraphFunctions::CheckTree(GraphStruct()));
+    EXPECT_TRUE(GraphFunctions::CheckTree(GraphStruct("k1", (INDEX) 1))); // K1 used to be "not a tree"
+    GraphStruct triangle_plus_edge = SimplePatterns::Triangle();
+    triangle_plus_edge.AddNodes(2);
+    triangle_plus_edge.AddEdge(3, 4);
+    EXPECT_FALSE(GraphFunctions::CheckTree(triangle_plus_edge)); // n=5, m=4 used to be "a tree"
+    EXPECT_TRUE(GraphFunctions::CheckTree(SimplePatterns::Path(4)));
+    EXPECT_TRUE(GraphFunctions::CheckTree(SimplePatterns::StarGraph(5)));
+    EXPECT_FALSE(GraphFunctions::CheckTree(SimplePatterns::Circle(4)));
+    DGraphStruct directed("d", (INDEX) 3);
+    directed.AddEdge(0, 1);
+    directed.AddEdge(0, 2);
+    EXPECT_TRUE(GraphFunctions::CheckTree(directed)); // the leaves have out-degree 0
+    directed.AddEdge(1, 2);
+    EXPECT_FALSE(GraphFunctions::CheckTree(directed));
+    GraphStruct loop("loop", (INDEX) 2);
+    loop.AddEdge(0, 0);
+    EXPECT_FALSE(GraphFunctions::CheckTree(loop));
+}

@@ -6,6 +6,7 @@
 #define HOPS_GRAPHFUNCTIONS_H
 
 #include <random>
+#include <numeric>
 #include <algorithm>
 #include <set>
 #include <vector>
@@ -304,14 +305,36 @@ inline bool GraphFunctions::CheckSpanningTree(const T1& graph, T2 &spanningTree)
     return true;
 }
 
+/// A graph is a tree iff it has n >= 1 nodes, n-1 edges and is connected. For directed graphs the
+/// underlying undirected graph is checked (every stored arc counts as an edge).
 template<typename T>
 inline bool GraphFunctions::CheckTree(const T& graph) {
-    for (INDEX i = 0; i < graph.nodes(); ++i) {
-        if(graph.degree(i) == 0){
-            return false;
+    const INDEX n = graph.nodes();
+    if (n == 0 || graph.edges() != n - 1) {
+        return false;
+    }
+    // connectivity of the underlying undirected graph with a union-find over all stored adjacencies
+    std::vector<INDEX> parent(n);
+    std::iota(parent.begin(), parent.end(), 0);
+    auto find = [&parent](INDEX x) {
+        while (parent[x] != x) {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        return x;
+    };
+    INDEX components = n;
+    for (NodeId u = 0; u < n; ++u) {
+        for (const NodeId v : graph.get_neighbors(u)) {
+            const INDEX ru = find(u);
+            const INDEX rv = find(v);
+            if (ru != rv) {
+                parent[ru] = rv;
+                --components;
+            }
         }
     }
-    return graph.nodes() == graph.edges() + 1;
+    return components == 1;
 }
 
 
