@@ -5,6 +5,9 @@
 #include <algorithm>
 #include <deque>
 #include <filesystem>
+#include <iterator>
+#include <limits>
+#include <numeric>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -368,4 +371,100 @@ TEST(P38Substructure, InvalidConfigurationsThrow) {
     GraphStruct small = SimplePatterns::Path(3);
     params.sub_structures.push_back(&small);
     EXPECT_THROW(closure.closure(params), std::invalid_argument);
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// P-39: closure without O(n) refills (K11), CoreRandom memory
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(P39ClosurePerformance, ReusedClosureMatchesBruteForceWithThetaAndComponents) {
+    // one GraphClosure object for many calls: stale predecessors of nodes that the current search does not reach
+    // (theta cutoff, other component) must not leak into the result
+    std::mt19937_64 gen(31);
+    GraphStruct er = SimplePatterns::ErdosRenyi(40, 70, 8, true);
+    GraphStruct disconnected = DisconnectedGraph();
+    for (GraphStruct *g: {&er, &disconnected}) {
+        GraphClosure closure(*g);
+        for (int trial = 0; trial < 300; ++trial) {
+            GraphClosureParameters params;
+            params.input_set = RandomSubset(g->nodes(), std::uniform_int_distribution<INDEX>(2, 5)(gen), gen);
+            params.theta = std::uniform_int_distribution<int>(0, 3)(gen) == 0 ? std::numeric_limits<int>::max()
+                                                                            : std::uniform_int_distribution<int>(1, 4)(gen);
+            closure.closure(params);
+            EXPECT_EQ(params.closed_set, BruteForceClosure(*g, params.input_set, params.theta))
+                                << "trial " << trial << " theta " << params.theta;
+        }
+    }
+}
+
+TEST(P39ClosurePerformance, IncrementalClosureMatchesBruteForce) {
+    std::mt19937_64 gen(3);
+    GraphStruct g = SimplePatterns::ErdosRenyi(50, 90, 4, true);
+    GraphClosure closure(g);
+    for (int trial = 0; trial < 50; ++trial) {
+        GraphClosureParameters params;
+        params.input_set = BruteForceClosure(g, RandomSubset(50, 2, gen));
+        params.element_to_add = std::uniform_int_distribution<NodeId>(0, 49)(gen);
+        closure.closure(params);
+        std::set<NodeId> expected_input = params.input_set;
+        expected_input.insert(params.element_to_add);
+        EXPECT_EQ(params.closed_set, BruteForceClosure(g, expected_input)) << "trial " << trial;
+    }
+}
+
+namespace {
+    // The old CoreRandom loop (fresh closure objects, fresh identity permutation per iteration), as a reference
+    std::vector<NodeId> ReferenceRandomCore(GraphStruct &g, int generator_size, int iterations, int seed) {
+        std::mt19937_64 generator(seed);
+        std::set<NodeId> overlap;
+        for (int i = 0; i < iterations; ++i) {
+            GraphClosureParameters params;
+            std::vector<NodeId> nodes(g.nodes());
+            std::iota(nodes.begin(), nodes.end(), 0);
+            for (int j = 0; j < generator_size; ++j) {
+                int rand_idx = std::uniform_int_distribution<int>(j, ((int) nodes.size()) - 1)(generator);
+                params.input_set.insert(nodes[rand_idx]);
+                std::swap(nodes[rand_idx], nodes[j]);
+            }
+            GraphClosure(g).closure(params);
+            if (i == 0) {
+                overlap = params.closed_set;
+            } else {
+                std::set<NodeId> next;
+                std::set_intersection(overlap.begin(), overlap.end(), params.closed_set.begin(), params.closed_set.end(),
+                                      std::inserter(next, next.end()));
+                overlap = next;
+            }
+        }
+        return {overlap.begin(), overlap.end()};
+    }
+}
+
+TEST(P39CoreRandom, SameCoreAsTheReferenceLoopAndDeterministic) {
+    GraphStruct g = SimplePatterns::ErdosRenyi(120, 200, 5, true);
+    for (int seed: {0, 1, 2}) {
+        CoreAlgorithmParameters params = {.generator_size = 3, .core_iterations = 6, .seed = seed};
+        CoreRandomAlgorithm(g).Run(params);
+        EXPECT_EQ(params.core_nodes, ReferenceRandomCore(g, 3, 6, seed)) << "seed " << seed;
+        EXPECT_EQ(params.intersection_loss.size(), 5u);
+        const auto first = params.core_nodes;
+        CoreRandomAlgorithm(g).Run(params);
+        EXPECT_EQ(params.core_nodes, first) << "reusing the parameters, seed " << seed;
+        EXPECT_EQ(params.intersection_loss.size(), 5u) << "intersection_loss is reset per run";
+    }
+}
+
+TEST(P39CoreRandom, DegenerateInputs) {
+    GraphStruct small = SimplePatterns::Circle(4);
+    // generator_size > nodes() used to build uniform_int_distribution(j, n - 1) with j > n - 1
+    CoreAlgorithmParameters params = {.generator_size = 10, .core_iterations = 3};
+    EXPECT_NO_THROW(CoreRandomAlgorithm(small).Run(params));
+    EXPECT_EQ(params.core_nodes.size(), 4u);
+    GraphStruct empty;
+    CoreAlgorithmParameters p2;
+    EXPECT_NO_THROW(CoreRandomAlgorithm(empty).Run(p2));
+    EXPECT_TRUE(p2.core_nodes.empty());
+    GraphStruct disconnected = DisconnectedGraph();
+    CoreAlgorithmParameters p3 = {.generator_size = 3, .core_iterations = 5};
+    EXPECT_NO_THROW(CoreRandomAlgorithm(disconnected).Run(p3));
 }

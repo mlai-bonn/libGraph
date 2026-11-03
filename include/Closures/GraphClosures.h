@@ -73,11 +73,10 @@ public:
      * @param graph Input _graph
      */
     explicit GraphClosure(GraphStruct& graph) : _graph(graph){
-        Id = 0;
         _graph_distances = std::vector<int>(graph.nodes(), -2);
-        _graph_containment_list = std::vector<int>(graph.nodes(), 0);
+        _graph_containment_list = std::vector<unsigned int>(graph.nodes(), 0);
         _graph_predecessors = std::vector<std::vector<NodeId>>(graph.nodes(), std::vector<NodeId>());
-        _graph_bfs_list = std::vector<int>(graph.nodes(), 0);
+        _graph_bfs_list = std::vector<unsigned int>(graph.nodes(), 0);
     };
 
     /**
@@ -111,11 +110,17 @@ private:
                         std::set<NodeId> &generator_set);
 
 private:
-    int Id = 0;
+    // Search stamps. _graph_bfs_list[v] == _bfs_id: v was reached by the current forward search, so its distance and
+    // predecessor entries are valid (they are reset lazily on first visit, never by an O(n) fill).
+    // _graph_containment_list[v] == _containment_id: v is in the closed set of the current pass.
+    unsigned int _bfs_id = 0;
+    unsigned int _containment_id = 0;
     std::vector<int> _graph_distances;
     std::vector<std::vector<NodeId>> _graph_predecessors;
-    std::vector<int> _graph_containment_list;
-    std::vector<int> _graph_bfs_list;
+    std::vector<unsigned int> _graph_containment_list;
+    std::vector<unsigned int> _graph_bfs_list;
+    void next_bfs_id();
+    void next_containment_id();
     GraphStruct& _graph;
     std::chrono::time_point<std::chrono::system_clock> time;
     int _iterations = 0;
@@ -233,11 +238,10 @@ inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closure
     }
 
     //Initialize variables
+    // (no O(n) refill: the entries are only read for nodes stamped by the current search, see _bfs_id)
     _graph_distances.resize(_graph.nodes(), -2);
-    std::fill(_graph_distances.begin(), _graph_distances.end(), -2);
     _graph_containment_list.resize(_graph.nodes(), 0);
     _graph_predecessors.resize(_graph.nodes(), std::vector<NodeId>());
-    std::fill(_graph_predecessors.begin(), _graph_predecessors.end(), std::vector<NodeId>());
     _graph_bfs_list.resize(_graph.nodes(), 0);
 
 
@@ -314,17 +318,13 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
 
     //Forward Search through _graph O(m)
     //all elements in closed set
-    ++Id;
-    if (Id == 0){
-        std::fill(_graph_containment_list.begin(), _graph_containment_list.end(), 0);
-        std::fill(_graph_bfs_list.begin(), _graph_bfs_list.end(), 0);
-        ++Id;
-    }
+    next_bfs_id();
+    next_containment_id();
     for (NodeId elem : closureParameters.closed_set) {
-        _graph_containment_list[elem] = Id;
+        _graph_containment_list[elem] = _containment_id;
     }
     _graph_distances[bfs_start] = 0;
-    _graph_bfs_list[bfs_start] = Id;
+    _graph_bfs_list[bfs_start] = _bfs_id;
     _graph_predecessors[bfs_start].clear();
     bfsQueue.clear();
     bfsQueue.push_back(bfs_start);
@@ -345,14 +345,14 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
         for (int i = 0; i < _graph.degree(currentNodeId); ++i) {
             NodeId neighborId = _graph.neighbor(currentNodeId, i);
             //Neighbor is unvisited by bfs
-            if (_graph_bfs_list[neighborId] != Id) {
+            if (_graph_bfs_list[neighborId] != _bfs_id) {
                 _graph_distances[neighborId] = currentDistance + 1;
-                _graph_bfs_list[neighborId] = Id;
+                _graph_bfs_list[neighborId] = _bfs_id;
                 _graph_predecessors[neighborId].clear();
                 _graph_predecessors[neighborId].push_back(currentNodeId);
                 bfsQueue.push_front(neighborId);
                 //Neighbor is in closed set
-                if (_graph_containment_list[neighborId] == Id) {
+                if (_graph_containment_list[neighborId] == _containment_id) {
                     ++visitedSize;
                 }
             }
@@ -371,11 +371,7 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
 inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters, bool use_only_pre_closure,
                                        std::deque<NodeId> &bfsQueue, std::deque<NodeId>& bfsElements, std::unordered_set<NodeId>& generatedElements) {
     //Backward search
-    ++Id;
-    if (Id == 0){
-        std::fill(_graph_containment_list.begin(), _graph_containment_list.end(), 0);
-        ++Id;
-    }
+    next_containment_id();
     bfsQueue.clear();
 //        if (_graph.graphType == GraphType::OUTERPLANAR){
 //            for (NodeId elem: closureParameters.input_set) {
@@ -385,7 +381,7 @@ inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters
 //        }
 //        else {
     for (NodeId elem: closureParameters.closed_set) {
-        _graph_containment_list[elem] = Id;
+        _graph_containment_list[elem] = _containment_id;
         bfsQueue.push_back(elem);
     }
 //        }
@@ -393,9 +389,14 @@ inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters
     while (!bfsQueue.empty()){
         NodeId NextElementId = bfsQueue.back();
         bfsQueue.pop_back();
+        // K11: a node that the forward search did not reach (theta cutoff, other component) has stale predecessors
+        // from an earlier search; it lies on no shortest path from the current root
+        if (_graph_bfs_list[NextElementId] != _bfs_id) {
+            continue;
+        }
         for (NodeId NeighborNodeId : _graph_predecessors[NextElementId]) {
-            if (_graph_containment_list[NeighborNodeId] != Id) {
-                _graph_containment_list[NeighborNodeId] = Id;
+            if (_graph_containment_list[NeighborNodeId] != _containment_id) {
+                _graph_containment_list[NeighborNodeId] = _containment_id;
                 closureParameters.closed_set.insert(NeighborNodeId);
                 bfsQueue.push_back(NeighborNodeId);
 
@@ -475,6 +476,20 @@ inline void GraphClosure::outerplanar_closure(GraphClosureParameters &closurePar
                 }
             }
         }
+    }
+}
+
+inline void GraphClosure::next_bfs_id() {
+    if (++_bfs_id == 0) {
+        std::fill(_graph_bfs_list.begin(), _graph_bfs_list.end(), 0);
+        _bfs_id = 1;
+    }
+}
+
+inline void GraphClosure::next_containment_id() {
+    if (++_containment_id == 0) {
+        std::fill(_graph_containment_list.begin(), _graph_containment_list.end(), 0);
+        _containment_id = 1;
     }
 }
 
