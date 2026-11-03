@@ -433,3 +433,79 @@ TEST(P36DfsTree, SpanningTreesOnEmptyGraphAndForeignFiles) {
     EXPECT_TRUE(std::filesystem::exists(out + "/tree_0.bgfs"));
     EXPECT_TRUE(std::filesystem::exists(out + "/tree_1.bgfs"));
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// P-32 (algorithm part): IsOuterPlanar and IsMaximalOuterplanarSubgraph
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+    GraphStruct FromEdges(INDEX n, const std::vector<std::pair<NodeId, NodeId>> &edges) {
+        GraphStruct g("g", n);
+        for (auto [u, v]: edges) g.AddEdge(u, v);
+        return g;
+    }
+
+    std::vector<NodePair> ReferenceMissingEdges(const GraphStruct &graph, const GraphStruct &subgraph) {
+        // the pre-P-32 loop: re-test the whole graph for every candidate edge
+        std::vector<NodePair> missing;
+        GraphStruct check = subgraph;
+        for (auto edge = graph.first_edge(); edge != graph.last_edge(); ++edge) {
+            if ((*edge).first == (*edge).second || check.IsEdge(*edge)) continue;
+            check.AddEdge(*edge);
+            if (GraphAlgorithms::IsOuterPlanar(check)) {
+                missing.emplace_back(*edge, false);
+            } else {
+                check.RemoveEdge(*edge);
+            }
+        }
+        return missing;
+    }
+}
+
+TEST(P32Outerplanarity, KnownGraphs) {
+    GraphStruct k4 = FromEdges(4, {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}});
+    EXPECT_FALSE(GraphAlgorithms::IsOuterPlanar(k4));
+    GraphStruct k23 = FromEdges(5, {{0, 2}, {0, 3}, {0, 4}, {1, 2}, {1, 3}, {1, 4}});
+    EXPECT_FALSE(GraphAlgorithms::IsOuterPlanar(k23));
+    // fan / maximal outerplanar 6-cycle with chords 0-2, 0-3, 0-4
+    GraphStruct fan = FromEdges(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 0}, {0, 2}, {0, 3}, {0, 4}});
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(fan));
+    std::vector<NodePair> missing;
+    EXPECT_TRUE(GraphAlgorithms::IsMaximalOuterplanarSubgraph(fan, fan, missing));
+    EXPECT_TRUE(missing.empty());
+    // K4 attached at an articulation point to a triangle: src/dst select the K4 block only
+    GraphStruct both = FromEdges(6, {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}, {3, 4}, {4, 5}, {5, 3}});
+    EXPECT_FALSE(GraphAlgorithms::IsOuterPlanar(both));
+    EXPECT_FALSE(GraphAlgorithms::IsOuterPlanar(both, 0, 1));
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(both, 4, 5)) << "the triangle block is outerplanar";
+}
+
+TEST(P32Outerplanarity, MaximalityMatchesTheWholeGraphRecheck) {
+    std::mt19937_64 gen(17);
+    for (int trial = 0; trial < 150; ++trial) {
+        const INDEX n = std::uniform_int_distribution<INDEX>(2, 14)(gen);
+        GraphStruct g = RandomGraph(n, std::uniform_int_distribution<INDEX>(0, 3 * n)(gen), gen);
+        OuterplanarSubgraphDFS dfs(g);
+        GraphStruct sub;
+        dfs.generate(sub, trial, false);
+        // start from a sparser subgraph too, so that many edges are missing
+        GraphStruct sparse = sub;
+        for (auto [u, v]: EdgeList(sub)) {
+            if (std::uniform_int_distribution<int>(0, 1)(gen) == 0) sparse.RemoveEdge(u, v);
+        }
+        for (GraphStruct *s: {&sub, &sparse}) {
+            std::vector<NodePair> missing;
+            const bool maximal = GraphAlgorithms::IsMaximalOuterplanarSubgraph(g, *s, missing);
+            const auto expected = ReferenceMissingEdges(g, *s);
+            ASSERT_EQ(missing.size(), expected.size()) << "trial " << trial;
+            for (size_t i = 0; i < missing.size(); ++i) {
+                EXPECT_EQ(missing[i].first(), expected[i].first()) << "trial " << trial;
+                EXPECT_EQ(missing[i].second(), expected[i].second()) << "trial " << trial;
+            }
+            EXPECT_EQ(maximal, expected.empty() && GraphAlgorithms::IsOuterPlanar(*s)) << "trial " << trial;
+        }
+    }
+    GraphStruct a("a", (INDEX) 3), b("b", (INDEX) 4);
+    std::vector<NodePair> missing;
+    EXPECT_THROW(GraphAlgorithms::IsMaximalOuterplanarSubgraph(a, b, missing), std::invalid_argument);
+}

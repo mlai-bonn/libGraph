@@ -301,7 +301,8 @@ inline bool GraphAlgorithms::IsOuterPlanar(const GraphStruct &graph, NodeId src,
     GetBiconnectedComponents(graph, components);
     for (const auto& component : components) {
         if (component.size() > 2) {
-            if (src == -1 || dst == -1 || (std::find(component.begin(), component.end(), src) != component.end() && std::find(component.begin(), component.end(), src) != component.end())) {
+            // with src and dst given, only the biconnected component that contains both of them is tested
+            if (src == static_cast<NodeId>(-1) || dst == static_cast<NodeId>(-1) || (std::find(component.begin(), component.end(), src) != component.end() && std::find(component.begin(), component.end(), dst) != component.end())) {
                 GraphStruct componentGraph = GraphFunctions::SubGraph(graph, component);
                 if (componentGraph.edges() > 2 * componentGraph.nodes() - 3) {
                     return false;
@@ -371,21 +372,45 @@ inline bool GraphAlgorithms::IsMaximalOuterplanarSubgraph(const GraphStruct &gra
     if (!outerplanar){
         return false;
     }
-    bool additionalEdge = false;
     missingEdges.clear();
+    if (subgraph.nodes() != graph.nodes()) {
+        throw std::invalid_argument("IsMaximalOuterplanarSubgraph: the subgraph must have the nodes of the graph");
+    }
 
     GraphStruct check_graph = subgraph;
+    // connected components of check_graph (edges are only ever added to it): an edge between two components is a
+    // bridge, which never breaks outerplanarity, so the biconnected component test is only needed inside a component
+    std::vector<NodeId> component_of(check_graph.nodes());
+    for (NodeId i = 0; i < check_graph.nodes(); ++i) {
+        component_of[i] = i;
+    }
+    auto find = [&](NodeId x) {
+        while (component_of[x] != x) {
+            component_of[x] = component_of[component_of[x]];
+            x = component_of[x];
+        }
+        return x;
+    };
+    for (NodeId u = 0; u < check_graph.nodes(); ++u) {
+        for (NodeId v : check_graph.get_neighbors(u)) {
+            component_of[find(u)] = find(v);
+        }
+    }
 
     for (auto edge = graph.first_edge(); edge != graph.last_edge(); ++edge) {
-        if (!check_graph.IsEdge(*edge)){
-            check_graph.AddEdge(*edge);
-            additionalEdge = IsOuterPlanar(check_graph, (*edge).first, (*edge).second);
-            if (additionalEdge){
-                missingEdges.emplace_back(*edge, false);
-            }
-            else{
-                check_graph.RemoveEdge(*edge);
-            }
+        const NodeId src = (*edge).first;
+        const NodeId dst = (*edge).second;
+        if (src == dst || check_graph.IsEdge(*edge)) {
+            continue;
+        }
+        check_graph.AddEdge(*edge);
+        bool additionalEdge = find(src) != find(dst) || IsOuterPlanar(check_graph, src, dst);
+        if (additionalEdge){
+            missingEdges.emplace_back(*edge, false);
+            component_of[find(src)] = find(dst);
+        }
+        else{
+            check_graph.RemoveEdge(*edge);
         }
     }
     if (missingEdges.empty()){
