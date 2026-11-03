@@ -66,18 +66,19 @@ inline void OuterplanarGraphData::set() {
         this->init_outerplanar();
     }
     bbTree.tree.SetType(GraphType::TREE);
+    // work on a reference: static_cast<GraphStruct>(*this) copied the whole graph, once per component (C2-27)
+    const GraphStruct& self = static_cast<const GraphStruct&>(*this);
     std::vector<std::vector<NodeId>> components;
-    GraphAlgorithms::GetBiconnectedComponents(static_cast<GraphStruct>(*this), components);
-    //StaticFunctions::printComponents(components);
-    for (int i = 0; i < components.size(); ++i) {
+    GraphAlgorithms::GetBiconnectedComponents(self, components);
+    for (int i = 0; i < (int) components.size(); ++i) {
         auto & currentComponent = components[i];
         if (currentComponent.size() > 2) {
             Components.emplace_back();
-            Components.back().component = GraphFunctions::SubGraph(static_cast<GraphStruct>(*this), currentComponent);
+            Components.back().component = GraphFunctions::SubGraph(self, currentComponent);
             Components.back().component.SetType(GraphType::OUTERPLANAR);
             Components.back().getInnerFaces();
         }
-        for (int j = 0; j < currentComponent.size(); ++j) {
+        for (int j = 0; j < (int) currentComponent.size(); ++j) {
             NodeId currentNodeId = currentComponent[j];
             nodeToComponents[currentNodeId].emplace_back(i);
             maxCompSize[currentNodeId] = std::max(maxCompSize[currentNodeId], (int) currentComponent.size());
@@ -87,10 +88,26 @@ inline void OuterplanarGraphData::set() {
             }
         }
     }
-    for (int i = 0; i < nodeToComponents.size(); ++i) {
+    // BB tree nodes: cut vertices / bridge ends first, then one node per component with more than two
+    // nodes; they are counted first and added at once (AddNode per node used to rebuild per call)
+    INDEX bbNodes = 0;
+    for (int i = 0; i < (int) nodeToComponents.size(); ++i) {
+        if (nodeToComponents[i].size() > 1 || max_component_size(i) == 2) {
+            ++bbNodes;
+        }
+    }
+    for (const auto& component : components) {
+        if (component.size() > 2) {
+            ++bbNodes;
+        }
+    }
+    const NodeId firstBBNode = bbTree.tree.nodes();
+    bbTree.tree.AddNodes(bbNodes);
+    NodeId nextBBNode = firstBBNode;
+    for (int i = 0; i < (int) nodeToComponents.size(); ++i) {
         auto & comps = nodeToComponents[i];
         if (comps.size() > 1 || max_component_size(i) == 2){
-            NodeId currentNode = bbTree.tree.AddNode();
+            NodeId currentNode = nextBBNode++;
             bbTree.nodeToBBNodes[i] = {currentNode};
             bbTree.BBNodesToNodeOrComponent[currentNode] = {i, -1};
         }
@@ -102,7 +119,7 @@ inline void OuterplanarGraphData::set() {
     for (auto & component : components) {
         auto & currentComponent = component;
         if (currentComponent.size() > 2) {
-            NodeId component_node = bbTree.tree.AddNode();
+            NodeId component_node = nextBBNode++;
             for (unsigned int j : currentComponent) {
                 bbTree.nodeToBBNodes[j].emplace_back(component_node);
                 bbTree.BBNodesToNodeOrComponent[component_node] = {-1, c};
@@ -118,8 +135,6 @@ inline void OuterplanarGraphData::set() {
         }
         ++c;
     }
-    //bbTree.tree._print();
-    //bbTree.tree.init();
 }
 
 inline void OuterplanarGraphData::get_components(NodeId nodeId, std::vector<NodeOrComponent> &nodeOrComponent) {

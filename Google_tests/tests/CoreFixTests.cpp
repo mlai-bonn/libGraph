@@ -460,3 +460,41 @@ TEST(CoreCheckTree, ClassifiesSmallGraphs) {
     loop.AddEdge(0, 0);
     EXPECT_FALSE(GraphFunctions::CheckTree(loop));
 }
+
+// ---------------------------------------------------------------- P-20 / P-32: SubGraph and OuterplanarGraphData
+
+TEST(CoreSubGraph, MapsNewToOriginalAndKeepsLabels) {
+    GraphStruct g("g", 5, {10, 11, 12, 13, 14});
+    g.AddEdge(0, 1);
+    g.AddEdge(1, 3);
+    g.AddEdge(3, 4);
+    g.AddEdge(4, 4);
+    const GraphStruct sub = GraphFunctions::SubGraph(g, Nodes{4, 1, 3});
+    EXPECT_EQ(sub.nodes(), 3);
+    EXPECT_EQ(sub.edges(), 3); // 1-3, 3-4 and the self-loop at 4
+    EXPECT_TRUE(sub.IsEdge(0, 2));
+    EXPECT_TRUE(sub.IsEdge(1, 2));
+    EXPECT_TRUE(sub.IsEdge(0, 0));
+    EXPECT_EQ(sub.labels(), Labels({14, 11, 13})); // used to be dropped
+    EXPECT_EQ(sub.IdsToOriginalIds.at(0), 4);      // used to be stored original -> new
+    EXPECT_THROW(GraphFunctions::SubGraph(g, Nodes{1, 1}), std::invalid_argument);
+    EXPECT_THROW(GraphFunctions::SubGraph(g, Nodes{9}), std::out_of_range);
+    DGraphStruct d("d", (INDEX) 3);
+    d.AddEdge(0, 1);
+    d.AddEdge(1, 0);
+    d.AddEdge(2, 1);
+    const DGraphStruct dsub = GraphFunctions::SubGraph(d, Nodes{0, 1});
+    EXPECT_EQ(dsub.edges(), 2);
+}
+
+TEST(CoreSubGraph, OuterplanarGraphDataOfTriangleWithPendant) {
+    GraphStruct g = SimplePatterns::Triangle();
+    g.AddNode();
+    g.AddEdge(2, 3);
+    OuterplanarGraphData data(g); // used to abort in the sized constructor (C2-25)
+    EXPECT_EQ(data.Components.size(), 1);
+    EXPECT_EQ(data.Components[0].component.nodes(), 3);
+    EXPECT_EQ(data.get_bbTree().nodes(), 3); // cut vertex 2, leaf 3 and the triangle
+    EXPECT_EQ(data.get_bbTree().edges(), 2);
+    EXPECT_TRUE(GraphFunctions::CheckTree(data.get_bbTree()));
+}

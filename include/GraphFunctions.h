@@ -6,6 +6,9 @@
 #define HOPS_GRAPHFUNCTIONS_H
 
 #include <random>
+#include <limits>
+#include <stdexcept>
+#include <string>
 #include <numeric>
 #include <algorithm>
 #include <set>
@@ -130,19 +133,41 @@ template<typename T>
     nodes = components[maxIndex];
 }
 
+/// Induced subgraph on nodeIds: node i of the result is nodeIds[i] (IdsToOriginalIds[i] == nodeIds[i]),
+/// labels are copied. Edge and node data of data graphs are not copied.
 template<typename T>
  T GraphFunctions::SubGraph(const T &graph, const Nodes& nodeIds){
-    std::string graph_name = graph.GetName() + "_subgraph";
-    T g = T(graph_name, static_cast<INDEX>(nodeIds.size()));
+    constexpr NodeId npos = std::numeric_limits<NodeId>::max();
+    T g = T(graph.GetName() + "_subgraph", static_cast<INDEX>(nodeIds.size()));
+    // old -> new id in one vector (it used to be a linear search per adjacency entry, C2-28)
+    std::vector<NodeId> old2new(graph.nodes(), npos);
     for (INDEX i = 0; i < nodeIds.size(); ++i) {
-        g.IdsToOriginalIds.emplace(nodeIds[i], i);
+        if (nodeIds[i] >= graph.nodes()) {
+            throw std::out_of_range("SubGraph: node " + std::to_string(nodeIds[i]) + " does not exist");
+        }
+        if (old2new[nodeIds[i]] != npos) {
+            throw std::invalid_argument("SubGraph: node " + std::to_string(nodeIds[i]) + " is listed twice");
+        }
+        old2new[nodeIds[i]] = i;
+        // new -> original, like the loaders (it used to be stored the other way round, C2-24)
+        g.IdsToOriginalIds[i] = nodeIds[i];
     }
-    for (INDEX srcNode : nodeIds) {
-        for (INDEX dstNode : graph.graph()[srcNode]) {
-            if (std::ranges::find(nodeIds, dstNode) != nodeIds.end()){
-                g.AddEdge(g.IdsToOriginalIds[srcNode], g.IdsToOriginalIds[dstNode], true);
+    const bool directed = graph.IsDirected();
+    for (INDEX i = 0; i < nodeIds.size(); ++i) {
+        for (const NodeId dst : graph.get_neighbors(nodeIds[i])) {
+            const NodeId j = old2new[dst];
+            // undirected edges are visited from both ends: add them once (self-loops once as well)
+            if (j != npos && (directed || i <= j)) {
+                g.AddEdge(static_cast<NodeId>(i), j, CheckExistence(false));
             }
         }
+    }
+    if (graph.labelType != LABEL_TYPE::UNLABELED) {
+        Labels labels(nodeIds.size());
+        for (INDEX i = 0; i < nodeIds.size(); ++i) {
+            labels[i] = graph.label(nodeIds[i]);
+        }
+        g.SetLabels(&labels); // the labels used to be dropped
     }
     return g;
 }
