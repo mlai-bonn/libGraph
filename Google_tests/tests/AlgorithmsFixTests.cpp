@@ -306,3 +306,130 @@ TEST(P35Guards, EvaluationOnDegenerateGraphs) {
     EXPECT_EQ(params.correct_distances, 8u);
     EXPECT_EQ(params.unreachable_in_approximation, 0u);
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// P-36: DFSSpanningTree is a depth first search tree
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+    // Checks that tree is a spanning forest of g whose non-tree edges are all back edges (ancestor-descendant).
+    void ExpectDfsForest(const GraphStruct &g, const GraphStruct &tree, const std::vector<INDEX> &depth, int components,
+                         const std::string &context) {
+        ASSERT_TRUE(IsSpanningSubgraph(g, tree)) << context;
+        std::vector<bool> visited;
+        std::vector<std::vector<NodeId>> cc;
+        GraphAlgorithms::GetConnectedComponents(g, cc, visited);
+        EXPECT_EQ((INDEX) components, cc.size()) << context;
+        EXPECT_EQ(tree.edges(), g.nodes() - cc.size()) << context;
+        // parent of each node: its tree neighbour with depth - 1
+        std::vector<NodeId> parent(g.nodes(), static_cast<NodeId>(-1));
+        for (NodeId u = 0; u < g.nodes(); ++u) {
+            for (NodeId v: tree.get_neighbors(u)) {
+                if (depth[v] + 1 == depth[u]) {
+                    ASSERT_EQ(parent[u], static_cast<NodeId>(-1)) << context << ": two parents for " << u;
+                    parent[u] = v;
+                }
+            }
+            if (depth[u] != 0) {
+                ASSERT_NE(parent[u], static_cast<NodeId>(-1)) << context << ": no parent for " << u;
+            }
+        }
+        auto is_ancestor = [&](NodeId a, NodeId b) {
+            while (b != static_cast<NodeId>(-1)) {
+                if (a == b) return true;
+                b = parent[b];
+            }
+            return false;
+        };
+        for (auto [u, v]: EdgeList(g)) {
+            EXPECT_TRUE(is_ancestor(u, v) || is_ancestor(v, u)) << context << ": cross edge " << u << "-" << v;
+        }
+    }
+}
+
+TEST(P36DfsTree, TriangleGivesAPath) {
+    GraphStruct triangle = SimplePatterns::Circle(3);
+    GraphStruct tree;
+    std::vector<bool> visited;
+    std::vector<INDEX> distances;
+    EXPECT_EQ(DFSSpanningTree(triangle, tree, 0, visited, distances), 1);
+    std::vector<INDEX> degrees = {tree.degree(0), tree.degree(1), tree.degree(2)};
+    std::sort(degrees.begin(), degrees.end());
+    EXPECT_EQ(degrees, (std::vector<INDEX>{1, 1, 2}));
+    EXPECT_EQ(tree.GetType(), GraphType::TREE);
+}
+
+TEST(P36DfsTree, OnlyBackEdgesOnRandomGraphs) {
+    std::mt19937_64 gen(5);
+    for (int trial = 0; trial < 300; ++trial) {
+        const INDEX n = std::uniform_int_distribution<INDEX>(1, 30)(gen);
+        const INDEX m = std::uniform_int_distribution<INDEX>(0, 3 * n)(gen);
+        GraphStruct g = RandomGraph(n, m, gen);
+        const bool deterministic = trial % 2 == 0;
+        const NodeId root = trial % 3 == 0 ? static_cast<NodeId>(-1) : std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+        GraphStruct tree;
+        std::vector<bool> visited;
+        std::vector<INDEX> distances;
+        int components = DFSSpanningTree(g, tree, root, visited, distances, deterministic, trial);
+        ExpectDfsForest(g, tree, distances, components, "GraphStruct trial " + std::to_string(trial));
+        EXPECT_TRUE(std::all_of(visited.begin(), visited.end(), [](bool b) { return b; }));
+        if (root != static_cast<NodeId>(-1)) {
+            EXPECT_EQ(distances[root], 0u);
+        }
+
+        GraphExtended extended(g);
+        GraphStruct tree2;
+        int components2 = DFSSpanningTree(extended, tree2, root, deterministic, trial);
+        ExpectDfsForest(g, tree2, extended._distances, components2, "GraphExtended trial " + std::to_string(trial));
+        EXPECT_EQ(EdgeList(tree), EdgeList(tree2)) << "both overloads agree, trial " << trial;
+    }
+}
+
+TEST(P36DfsTree, RandomRootAndInvalidRoot) {
+    GraphStruct path = SimplePatterns::Path(9); // 10 nodes
+    GraphStruct tree;
+    std::vector<bool> visited;
+    std::vector<INDEX> distances;
+    // root -1 picks a random root (it used to write distances[-1])
+    EXPECT_EQ(DFSSpanningTree(path, tree, static_cast<NodeId>(-1), visited, distances, false, 3), 1);
+    EXPECT_EQ(tree.edges(), 9u);
+    EXPECT_THROW(DFSSpanningTree(path, tree, 10, visited, distances), std::out_of_range);
+    EXPECT_THROW(BFSSpanningTree(path, tree, 10, visited, distances), std::out_of_range);
+    GraphExtended extended(path);
+    EXPECT_THROW(DFSSpanningTree(extended, tree, 10), std::out_of_range);
+    // an empty graph accepts any root
+    GraphStruct empty;
+    EXPECT_EQ(DFSSpanningTree(empty, tree, 0, visited, distances), 0);
+    EXPECT_EQ(tree.nodes(), 0u);
+}
+
+TEST(P36DfsTree, GraphExtendedAfterAddNode) {
+    // after AddNode the search tables of a GraphExtended are resized with _visited_id == 0 (P-15)
+    GraphExtended g(SimplePatterns::Path(3)); // 4 nodes
+    NodeId x = g.AddNode();
+    g.AddEdge(3, x);
+    GraphStruct tree;
+    EXPECT_EQ(DFSSpanningTree(g, tree, 0), 1);
+    EXPECT_EQ(tree.edges(), 4u);
+    EXPECT_EQ(BFSSpanningTree(g, tree, 0), 1);
+    EXPECT_EQ(tree.edges(), 4u);
+}
+
+TEST(P36DfsTree, SpanningTreesOnEmptyGraphAndForeignFiles) {
+    GraphStruct empty;
+    std::vector<GraphStruct> trees;
+    BFSSpanningTrees(empty, trees, 3, 0);
+    ASSERT_EQ(trees.size(), 3u);
+    EXPECT_EQ(trees[0].nodes(), 0u);
+
+    const std::string out = libgraph_test::OutDir("P36SpanningTrees") + "/sub";
+    std::filesystem::create_directories(out);
+    GraphStruct foreign = SimplePatterns::Path(3);
+    foreign.Save({.graphPath = out + "/", .Name = "dataset", .Format = GraphFormat::BGFS});
+    ASSERT_TRUE(std::filesystem::exists(out + "/dataset.bgfs"));
+    GraphStruct g = SimplePatterns::Circle(5);
+    BFSSpanningTrees(g, trees, 2, 0, out + "/");
+    EXPECT_TRUE(std::filesystem::exists(out + "/dataset.bgfs"));
+    EXPECT_TRUE(std::filesystem::exists(out + "/tree_0.bgfs"));
+    EXPECT_TRUE(std::filesystem::exists(out + "/tree_1.bgfs"));
+}
