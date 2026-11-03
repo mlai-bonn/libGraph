@@ -330,7 +330,7 @@ inline void StaticFunctionsLib::get_k_from_n(std::vector<int> &output, int k, in
     }
     std::mt19937_64 gen(seed);
     output.clear();
-    if (input != nullptr && input->size() == n){
+    if (input != nullptr && input->size() == static_cast<size_t>(n)){
         for (int i = 0; i < k; ++i) {
             int rand = std::uniform_int_distribution<int>(i, n-1)(gen);
             output.emplace_back((*input)[rand]);
@@ -379,9 +379,9 @@ inline size_t StaticFunctionsLib::get_vector_position(const std::vector<size_t>&
         throw std::range_error("The lengths of the two vectors have to be equal.");
     }
     size_t position = 0;
-    for (int i = 0; i < vector_lengths.size(); ++i) {
+    for (size_t i = 0; i < vector_lengths.size(); ++i) {
         size_t result = 1;
-        for (int j = i+1; j < vector_lengths.size(); ++j) {
+        for (size_t j = i+1; j < vector_lengths.size(); ++j) {
             result *= vector_lengths[j];
         }
         position += positions[i] * result;
