@@ -5,6 +5,7 @@
 #include <fstream>
 #include <iostream>
 #include <ostream>
+#include <stdexcept>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -20,32 +21,46 @@ public:
 };
 #include "io.txx"
 
+/// Parses the values after argv[i]: either a range "min .. max [.. step]" or a list of integers up to the next
+/// "--" option. C5-37: every argv index is bounds-checked, step must be positive, and nothing is printed.
 inline void ArgumentRange(char** argv, int argc, int i, std::vector<int>& output){
     output.clear();
-    int min = std::stoi(argv[i+1]);
-    int max;
-    int step = 1;
-    if (i+2 < argc && std::string(argv[i+2]).find("..") != std::string::npos){
-        if (std::string(argv[i+3]).find("--") == std::string::npos) {
-            max = std::stoi(argv[i+3]);
-            if (i + 4 < argc && std::string(argv[i + 4]).find("..") != std::string::npos && std::string(argv[i+5]).find("--") == std::string::npos) {
-                step = std::stoi(argv[i+5]);
-            }
-            output.resize((max - min + step)/step);
-            min -= step;
-            std::generate(output.begin(), output.end(), [&min, step] {return min += step;});
+    if (i + 1 >= argc) {
+        throw std::invalid_argument("ArgumentRange: missing value after argument " + std::to_string(i));
+    }
+    auto is_dots = [&](const int k) { return k < argc && std::string(argv[k]).find("..") != std::string::npos; };
+    auto is_option = [&](const int k) { return std::string(argv[k]).find("--") != std::string::npos; };
+    if (is_dots(i + 2)) {
+        if (i + 3 >= argc || is_option(i + 3)) {
+            throw std::invalid_argument("ArgumentRange: a range needs an upper bound (min .. max [.. step])");
         }
+        int min = std::stoi(argv[i + 1]);
+        const int max = std::stoi(argv[i + 3]);
+        int step = 1;
+        if (is_dots(i + 4)) {
+            if (i + 5 >= argc || is_option(i + 5)) {
+                throw std::invalid_argument("ArgumentRange: missing step after the second '..'");
+            }
+            step = std::stoi(argv[i + 5]);
+        }
+        if (step <= 0) {
+            throw std::invalid_argument("ArgumentRange: the step must be positive");
+        }
+        if (max < min) {
+            return;
+        }
+        output.resize((max - min) / step + 1);
+        min -= step;
+        std::generate(output.begin(), output.end(), [&min, step] {return min += step;});
     }
     else {
         for (int j = i + 1; j < argc; ++j) {
-            if (std::string(argv[j]).find("--") != std::string::npos) {
+            if (is_option(j)) {
                 break;
-            } else {
-                output.emplace_back(std::stoi(argv[j]));
             }
+            output.emplace_back(std::stoi(argv[j]));
         }
     }
-    std::cout << min << " " << max << " " << step << std::endl;
 }
 inline void ArgumentList(char** argv, int argc, int i, std::vector<std::string>& output) {
     output.clear();
