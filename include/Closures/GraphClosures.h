@@ -6,12 +6,18 @@
 #define CLOSURES_GRAPHCLOSURES_H
 
 
-#include <string>
-#include <vector>
+#include <algorithm>
+#include <chrono>
 #include <deque>
-#include <set>
+#include <filesystem>
+#include <iterator>
+#include <limits>
 #include <map>
+#include <set>
+#include <stdexcept>
+#include <string>
 #include <unordered_set>
+#include <vector>
 #include "BaseOperator.h"
 #include "Algorithms/Graph/OuterplanarSubgraphDFS.h"
 
@@ -33,6 +39,10 @@ enum class EGraphClosureType {
  * @param relative_threshold defines the relative theta for the approximation
  */
 struct GraphClosureParameters : ClosureParameters {
+    GraphClosureParameters() = default;
+    // implicit on purpose: allows GraphClosureParameters({.input_set = {...}}), see ClosureParametersData
+    GraphClosureParameters(ClosureParametersData data) : ClosureParameters(std::move(data)) {}
+
     EGraphClosureType closureType = EGraphClosureType::EXACT_GEODESIC;
 
     // Used only for approximation methods
@@ -102,75 +112,105 @@ private:
     std::chrono::time_point<std::chrono::system_clock> time;
     int _iterations = 0;
 
-    void substructure_approximation(GraphClosureParameters& parameters);
+    void substructure_approximation(GraphClosureParameters& parameters, const std::set<NodeId>& input);
 
-    void exact_geodesic_closure(GraphClosureParameters& closureParameters);
+    /**
+     * @brief Geodesic closure (or preclosure) of input
+     * @param element_to_add if not NO_ELEMENT, input minus this element is assumed closed and the search starts
+     * from element_to_add only
+     */
+    void exact_geodesic_closure(GraphClosureParameters& closureParameters, const std::set<NodeId>& input, NodeId element_to_add, bool use_only_pre_closure);
+
+    // added_elements = closed_set \ input_set, output_is_all, output_intersects_forbidden
+    void finalize_outputs(GraphClosureParameters& parameters) const;
 
     /**
  * @brief Computes the closure of the input set
  * @param outerplanarGraphData
  * @param closureParameters
  */
-    void outerplanar_closure(GraphClosureParameters &closureParameters);
+    void outerplanar_closure(GraphClosureParameters &closureParameters, const std::set<NodeId>& input);
 };
 
 inline void GraphClosure::closure(ClosureParameters& closureParameters) {
-    // check if closureParameters can be casted to GraphClosureParameters
-    auto* graphClosureParameters = (GraphClosureParameters*)(&closureParameters);
-    if (graphClosureParameters != nullptr){
-        if (closureParameters.element_to_add != -1){
-            closureParameters.input_set.insert(closureParameters.element_to_add);
-            // add the random element to the added elements
-            closureParameters.added_elements.insert(closureParameters.element_to_add);
-        }
-        // check if the input set is empty
-        if (closureParameters.input_set.empty()) {
-            return;
-        }
-        if (closureParameters.input_set.size() == 1){
-            closureParameters.closed_set = closureParameters.input_set;
-            return;
-        }
-        std::set<NodeId> generator_set;
-        switch (graphClosureParameters->closureType) {
+    // the parameters must be GraphClosureParameters (the old C-style cast read closureType out of bounds otherwise)
+    auto* parameters = dynamic_cast<GraphClosureParameters*>(&closureParameters);
+    if (parameters == nullptr) {
+        throw std::invalid_argument("GraphClosure::closure: the parameters must be of type GraphClosureParameters");
+    }
+    if (parameters->closureType == EGraphClosureType::APPROXIMATION_LAYERING) {
+        throw std::invalid_argument("GraphClosure::closure: APPROXIMATION_LAYERING is not implemented");
+    }
+    // the effective input: input_set plus element_to_add; the caller's input_set and element_to_add are not changed
+    const NodeId element_to_add = parameters->element_to_add;
+    std::set<NodeId> input = parameters->input_set;
+    if (element_to_add != ClosureParameters::NO_ELEMENT) {
+        input.insert(element_to_add);
+    }
+    if (!input.empty() && *input.rbegin() >= _graph.nodes()) {
+        throw std::out_of_range("GraphClosure::closure: node " + std::to_string(*input.rbegin()) + " is not a node of the graph");
+    }
+    // reset all outputs
+    parameters->closed_set = input;
+    parameters->added_elements.clear();
+    parameters->output_is_all = false;
+    parameters->output_intersects_forbidden = false;
+    parameters->maximum_pre_closure_depth = 0;
+    parameters->pre_closure_depth.clear();
+
+    if (input.size() > 1) {
+        switch (parameters->closureType) {
             case EGraphClosureType::EXACT_GEODESIC:
-                exact_geodesic_closure(*graphClosureParameters);
+                exact_geodesic_closure(*parameters, input, element_to_add, parameters->onlyPreClosure);
                 break;
-            case EGraphClosureType::EXACT_GEODESIC_ITERATIVE:
-                generator_set = graphClosureParameters->input_set;
-                graphClosureParameters->closed_set.clear();
-                for (auto i : generator_set)
-                {
-                    graphClosureParameters->input_set = graphClosureParameters->closed_set;
-                    graphClosureParameters->element_to_add = i;
-                    graphClosureParameters->input_set.insert(i);
-                    exact_geodesic_closure(*graphClosureParameters);
+            case EGraphClosureType::EXACT_GEODESIC_ITERATIVE: {
+                // add the generators one by one; each intermediate set is closed, so each step searches from the new
+                // generator only
+                std::set<NodeId> closed;
+                for (NodeId generator: input) {
+                    std::set<NodeId> step_input = closed;
+                    step_input.insert(generator);
+                    exact_geodesic_closure(*parameters, step_input, generator, parameters->onlyPreClosure);
+                    closed = parameters->closed_set;
                 }
                 break;
+            }
             case EGraphClosureType::APPROXIMATION_PRECLOSURE:
-                graphClosureParameters->onlyPreClosure = true;
-                exact_geodesic_closure(*graphClosureParameters);
+                exact_geodesic_closure(*parameters, input, element_to_add, true);
                 break;
             case EGraphClosureType::APPROXIMATION_SUBSTRUCTURE:
-                substructure_approximation(*graphClosureParameters);
+                substructure_approximation(*parameters, input);
                 break;
             case EGraphClosureType::APPROXIMATION_LAYERING:
                 break;
         }
     }
-    else{
-        // throw an error message that one should use GraphClosureParameters instead of ClosureParameters
-        std::runtime_error("ClosureParameters needs to be of type GraphClosureParameters to compute the closure of a graph");
+    finalize_outputs(*parameters);
+}
 
+inline void GraphClosure::finalize_outputs(GraphClosureParameters &parameters) const {
+    parameters.added_elements.clear();
+    std::set_difference(parameters.closed_set.begin(), parameters.closed_set.end(),
+                        parameters.input_set.begin(), parameters.input_set.end(),
+                        std::inserter(parameters.added_elements, parameters.added_elements.end()));
+    parameters.output_is_all = parameters.closed_set.size() == _graph.nodes();
+    parameters.output_intersects_forbidden = false;
+    if (parameters.forbidden_elements != nullptr) {
+        for (NodeId node: *parameters.forbidden_elements) {
+            if (parameters.closed_set.find(node) != parameters.closed_set.end()) {
+                parameters.output_intersects_forbidden = true;
+                break;
+            }
+        }
     }
 }
 
-inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closureParameters) {
+inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closureParameters, const std::set<NodeId>& input, NodeId element_to_add, bool use_only_pre_closure) {
 
-    bool use_only_pre_closure = closureParameters.onlyPreClosure;
     //Check if outerplanar closure should be computed
     if (dynamic_cast<OuterplanarGraphData *>(&_graph) != nullptr) {
-        outerplanar_closure(closureParameters);
+        closureParameters.closed_set = input;
+        outerplanar_closure(closureParameters, input);
         return;
     }
 
@@ -191,26 +231,17 @@ inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closure
     std::unordered_set<NodeId> generatedElements;
     std::deque<NodeId> bfsQueue;
 
-    // set closed set to input set
-    closureParameters.closed_set = closureParameters.input_set;
-
-    // clear added elements
-    closureParameters.added_elements.clear();
-    if (closureParameters.element_to_add != -1){
-        closureParameters.added_elements.insert(closureParameters.element_to_add);
-    }
-    //Clear params
-    //closureParameters.pre_closure_depth.clear();
+    // set closed set to input set (added_elements is computed in finalize_outputs)
+    closureParameters.closed_set = input;
 
     // determine all elements to start the bfs from
     std::deque<NodeId> bfs_root_elements;
-    if (closureParameters.element_to_add != -1){
+    if (element_to_add != ClosureParameters::NO_ELEMENT){
         // the assumption is that the input set is already closed, i.e., one need to start the bfs search only from the element to add
-        bfs_root_elements.push_back(closureParameters.element_to_add);
+        bfs_root_elements.push_back(element_to_add);
     }
     else {
-        bfs_root_elements = std::deque<NodeId>(closureParameters.input_set.begin(),
-                                               closureParameters.input_set.end());
+        bfs_root_elements = std::deque<NodeId>(input.begin(), input.end());
     }
 
     closureParameters.maximum_pre_closure_depth = 0;
@@ -353,7 +384,6 @@ inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters
             if (_graph_containment_list[NeighborNodeId] != Id) {
                 _graph_containment_list[NeighborNodeId] = Id;
                 closureParameters.closed_set.insert(NeighborNodeId);
-                closureParameters.added_elements.insert(NeighborNodeId);
                 bfsQueue.push_back(NeighborNodeId);
 
                 // if analyse preclosure depth then store the depth of the newly found element
@@ -382,11 +412,12 @@ inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters
 
 }
 
-inline void GraphClosure::outerplanar_closure(GraphClosureParameters &closureParameters) {
+inline void GraphClosure::outerplanar_closure(GraphClosureParameters &closureParameters, const std::set<NodeId>& input) {
     auto* graph = dynamic_cast<OuterplanarGraphData *>(&_graph);
     if (graph != nullptr) {
+        closureParameters.closed_set = input;
         GraphClosureParameters bbTreeParameters;
-        for (const auto &elem: closureParameters.input_set) {
+        for (const auto &elem: input) {
             graph->get_bb_tree_ids(elem, bbTreeParameters.input_set);
         }
         GraphClosure closure_bb_tree = GraphClosure(graph->get_bbTree());
@@ -396,7 +427,7 @@ inline void GraphClosure::outerplanar_closure(GraphClosureParameters &closurePar
         std::vector<std::set<NodeId>> componentInput = std::vector<std::set<NodeId>>(graph->Components.size(),
                                                                                std::set<NodeId>());
         std::vector<NodeOrComponent> nodeOrComponents;
-        for (auto const &inputElement: closureParameters.input_set) {
+        for (auto const &inputElement: input) {
             graph->get_components(inputElement, nodeOrComponents);
             for (auto const &nodeOrComp: nodeOrComponents) {
                 if (nodeOrComp.is_component(componentId)) {
@@ -456,7 +487,8 @@ inline void GraphClosure::get_generators(OuterplanarComponent& outerplanarCompon
     generator_set = input_set;
 }
 
-inline void GraphClosure::substructure_approximation(GraphClosureParameters& parameters) {
+inline void GraphClosure::substructure_approximation(GraphClosureParameters& parameters, const std::set<NodeId>& input) {
+    (void) input;
     parameters.frequency.clear();
     parameters.frequency.resize(_graph.nodes(), 0);
     if (parameters.relative_threshold != 0){
