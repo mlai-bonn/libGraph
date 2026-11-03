@@ -530,18 +530,48 @@ inline void GraphAlgorithms::GetBiconnectedComponents(const GraphStruct& graph, 
 }
 
 inline void GraphAlgorithms::AddRandomEdges(GraphStruct &graph, INDEX edgeNum, int seed) {
-    std::mt19937_64 gen(seed);
-    if (edgeNum > (graph.nodes() * graph.nodes() - 1) / 2 - graph.edges()){
-        throw std::range_error("Cannot add " + std::to_string(edgeNum) + " edges! Number of edges must be smaller than " + std::to_string((graph.nodes() * graph.nodes() - 1) / 2 - graph.edges()));
+    if (edgeNum == 0) {
+        return;
     }
-    for (INDEX i = 1; i < edgeNum + 1; ++i) {
-        NodeId src = std::uniform_int_distribution<NodeId>(0, graph.nodes() - 1)(gen);
-        NodeId dst = std::uniform_int_distribution<NodeId>(0, graph.nodes() - 1)(gen);
-        if (src != dst && graph.AddEdge(src, dst)){
-            continue;
+    std::mt19937_64 gen(seed);
+    const INDEX n = graph.nodes();
+    // number of node pairs {u, v} with u != v that are not yet an edge
+    INDEX existing = 0;
+    for (NodeId u = 0; u < n; ++u) {
+        for (NodeId v : graph.get_neighbors(u)) {
+            if (u < v) {
+                ++existing;
+            }
         }
-        else{
-            --i;
+    }
+    const INDEX capacity = n < 2 ? 0 : n * (n - 1) / 2 - existing;
+    if (edgeNum > capacity) {
+        throw std::range_error("Cannot add " + std::to_string(edgeNum) + " edges! At most " + std::to_string(capacity) + " node pairs are free");
+    }
+    if (2 * edgeNum <= capacity) {
+        // at least half of the free pairs stay free, so rejection sampling needs at most 2 draws per edge on average
+        for (INDEX added = 0; added < edgeNum;) {
+            NodeId src = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+            NodeId dst = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+            if (src != dst && graph.AddEdge(src, dst)) {
+                ++added;
+            }
+        }
+    } else {
+        // dense request: list the free pairs and pick edgeNum of them uniformly (partial Fisher-Yates)
+        std::vector<std::pair<NodeId, NodeId>> free_pairs;
+        free_pairs.reserve(capacity);
+        for (NodeId u = 0; u < n; ++u) {
+            for (NodeId v = u + 1; v < n; ++v) {
+                if (!graph.IsEdge(u, v)) {
+                    free_pairs.emplace_back(u, v);
+                }
+            }
+        }
+        for (INDEX i = 0; i < edgeNum; ++i) {
+            INDEX j = std::uniform_int_distribution<INDEX>(i, free_pairs.size() - 1)(gen);
+            std::swap(free_pairs[i], free_pairs[j]);
+            graph.AddEdge(free_pairs[i].first, free_pairs[i].second);
         }
     }
 }
@@ -613,6 +643,9 @@ inline void GraphAlgorithms::GetLargestConnectedComponent(GraphExtended &graph, 
     std::vector<std::vector<NodeId>> connected_components;
     GraphAlgorithms::GetConnectedComponents(graph, connected_components);
     largest_connected_component.clear();
+    if (connected_components.empty()) {
+        return;
+    }
     INDEX index_of_largest_connected_component = 0;
     NodeId size_of_largest_connected_component = 0;
     for (INDEX i = 0; i < connected_components.size(); ++i){
@@ -621,7 +654,7 @@ inline void GraphAlgorithms::GetLargestConnectedComponent(GraphExtended &graph, 
             size_of_largest_connected_component = connected_components[i].size();
         }
     }
-    largest_connected_component = connected_components[index_of_largest_connected_component];
+    largest_connected_component = std::move(connected_components[index_of_largest_connected_component]);
 }
 inline void GraphAlgorithms::GetLargestConnectedComponent(GraphExtended &graph, GraphExtended &largest_connected_component){
     std::vector<NodeId> largest_connected_component_nodes;
@@ -705,6 +738,9 @@ inline void GraphAlgorithms::GetLargestConnectedComponent(const GraphStruct &gra
     std::vector<std::vector<NodeId>> connected_components;
     GraphAlgorithms::GetConnectedComponents(graph, connected_components, visited);
     largest_connected_component.clear();
+    if (connected_components.empty()) {
+        return;
+    }
     INDEX index_of_largest_connected_component = 0;
     NodeId size_of_largest_connected_component = 0;
     for (INDEX i = 0; i < connected_components.size(); ++i){
@@ -713,7 +749,7 @@ inline void GraphAlgorithms::GetLargestConnectedComponent(const GraphStruct &gra
             size_of_largest_connected_component = connected_components[i].size();
         }
     }
-    largest_connected_component = connected_components[index_of_largest_connected_component];
+    largest_connected_component = std::move(connected_components[index_of_largest_connected_component]);
 }
 inline void GraphAlgorithms::GetLargestConnectedComponent(const GraphStruct &graph, GraphStruct &largest_connected_component, std::vector<bool>& visited){
     std::vector<NodeId> largest_connected_component_nodes;

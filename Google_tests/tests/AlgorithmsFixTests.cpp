@@ -3,11 +3,13 @@
 //
 
 #include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <map>
 #include <numeric>
 #include <random>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -174,4 +176,133 @@ TEST(P34Bcc, MatchesBruteForceOnRandomGraphs) {
         GraphAlgorithms::GetBiconnectedComponents(extended, again);
         EXPECT_EQ(AsSetOfSets(again), expected) << "GraphExtended reuse, trial " << trial;
     }
+}
+
+// ---------------------------------------------------------------------------------------------------------
+// P-35: degenerate-input guards
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(P35Guards, AddRandomEdgesUpToCompleteGraphTerminates) {
+    for (INDEX n: {INDEX(2), INDEX(3), INDEX(10), INDEX(40)}) {
+        GraphStruct g("g", n);
+        GraphAlgorithms::AddRandomEdges(g, n * (n - 1) / 2, 7);
+        EXPECT_EQ(g.edges(), n * (n - 1) / 2);
+        EXPECT_THROW(GraphAlgorithms::AddRandomEdges(g, 1, 7), std::range_error);
+    }
+    // the old guard (n*n-1)/2 accepted 4 edges on 3 nodes and then spun forever
+    GraphStruct three("three", (INDEX) 3);
+    EXPECT_THROW(GraphAlgorithms::AddRandomEdges(three, 4, 0), std::range_error);
+    // partly filled graph: fill exactly the rest
+    GraphStruct partial("partial", (INDEX) 6);
+    partial.AddEdge(0, 1);
+    partial.AddEdge(2, 3);
+    GraphAlgorithms::AddRandomEdges(partial, 13, 3);
+    EXPECT_EQ(partial.edges(), 15u);
+    // same seed, same graph
+    GraphStruct a("a", (INDEX) 50), b("b", (INDEX) 50);
+    GraphAlgorithms::AddRandomEdges(a, 100, 11);
+    GraphAlgorithms::AddRandomEdges(b, 100, 11);
+    EXPECT_EQ(EdgeList(a), EdgeList(b));
+    EXPECT_EQ(a.edges(), 100u);
+}
+
+TEST(P35Guards, AddRandomEdgesOnTinyGraphs) {
+    GraphStruct empty;
+    EXPECT_NO_THROW(GraphAlgorithms::AddRandomEdges(empty, 0, 0));
+    EXPECT_THROW(GraphAlgorithms::AddRandomEdges(empty, 1, 0), std::range_error);
+    GraphStruct single("single", (INDEX) 1);
+    EXPECT_THROW(GraphAlgorithms::AddRandomEdges(single, 1, 0), std::range_error);
+}
+
+TEST(P35Guards, LargestConnectedComponentOfEmptyGraph) {
+    GraphStruct empty;
+    std::vector<bool> visited;
+    std::vector<NodeId> nodes = {1, 2, 3};
+    GraphAlgorithms::GetLargestConnectedComponent(empty, nodes, visited);
+    EXPECT_TRUE(nodes.empty());
+    GraphStruct component("x", (INDEX) 4);
+    GraphAlgorithms::GetLargestConnectedComponent(empty, component, visited);
+    EXPECT_EQ(component.nodes(), 0u);
+
+    GraphExtended extended;
+    nodes = {1, 2, 3};
+    GraphAlgorithms::GetLargestConnectedComponent(extended, nodes);
+    EXPECT_TRUE(nodes.empty());
+}
+
+TEST(P35Guards, LayeringOnDisconnectedGraph) {
+    // {0-1-2} and {3-4}: the partition covers the component of the root only
+    GraphStruct g("g", (INDEX) 5);
+    g.AddEdge(0, 1);
+    g.AddEdge(1, 2);
+    g.AddEdge(3, 4);
+    LayeringPartition partition(g, 0);
+    EXPECT_EQ(partition.root_node_id(), 0u);
+    EXPECT_EQ(partition.partitions.size(), 3u);
+    EXPECT_EQ(partition.distances[3], static_cast<INDEX>(-1));
+    LayeringTree tree(g, 0, 0);
+    EXPECT_EQ(tree.tree.nodes(), 5u);
+    EXPECT_EQ(tree.tree.edges(), 2u);
+    EXPECT_THROW(LayeringPartition(g, 17), std::out_of_range);
+}
+
+TEST(P35Guards, LayeringOnEmptyGraph) {
+    GraphStruct empty;
+    LayeringPartition partition(empty, static_cast<NodeId>(-1));
+    EXPECT_TRUE(partition.partitions.empty());
+    EXPECT_EQ(partition.root_node_id(), static_cast<NodeId>(-1));
+    LayeringTree tree(empty);
+    EXPECT_EQ(tree.tree.nodes(), 0u);
+}
+
+TEST(P35Guards, EvaluationRejectsUnimplementedTypeAndWritesNoFileByDefault) {
+    GraphStruct g = SimplePatterns::Circle(6);
+    EvaluateApproximations evaluation(g);
+    ParametersEvaluation params;
+    params.approximationType = ApproximationType::OUTERPLANAR_SPANNING_GRAPHS;
+    EXPECT_THROW(evaluation.Evaluation(params), std::invalid_argument);
+
+    // no output path: nothing is written (the old code wrote to ../out/ relative to the CWD)
+    params.approximationType = ApproximationType::RANDOM_SPANNING_TREES;
+    params.tree_number = 3;
+    EXPECT_NO_THROW(evaluation.Evaluation(params));
+    EXPECT_EQ(params.false_distances + params.correct_distances, 30u);
+
+    // an output path that does not exist yet is created
+    const std::string out = libgraph_test::OutDir("P35Evaluation") + "/nested/dir";
+    params.output_path = out;
+    params.store_all = true;
+    params.approximationType = ApproximationType::LAYERING_TREE;
+    evaluation.Evaluation(params);
+    EXPECT_TRUE(std::filesystem::exists(out + "/layering_tree_evaluation.csv"));
+    EXPECT_TRUE(std::filesystem::exists(out + "/layering_tree_distance_matrix.csv"));
+}
+
+TEST(P35Guards, EvaluationOnDegenerateGraphs) {
+    for (INDEX n: {INDEX(0), INDEX(1)}) {
+        GraphStruct g("g", n);
+        EvaluateApproximations evaluation(g);
+        for (auto type: {ApproximationType::RANDOM_SPANNING_TREES, ApproximationType::LAYERING_TREE}) {
+            ParametersEvaluation params;
+            params.approximationType = type;
+            EXPECT_NO_THROW(evaluation.Evaluation(params));
+            EXPECT_EQ(params.false_distances + params.correct_distances, 0u);
+            EXPECT_EQ(params.mean_error, 0.0);
+        }
+    }
+    // disconnected: unreachable pairs are skipped, pairs outside the layering root's component are reported
+    GraphStruct g("g", (INDEX) 5);
+    g.AddEdge(0, 1);
+    g.AddEdge(1, 2);
+    g.AddEdge(3, 4);
+    EvaluateApproximations evaluation(g);
+    ParametersEvaluation params;
+    params.root_node_id = 0;
+    evaluation.Evaluation(params);
+    EXPECT_EQ(params.correct_distances + params.false_distances, 6u);
+    EXPECT_EQ(params.unreachable_in_approximation, 2u);
+    params.approximationType = ApproximationType::RANDOM_SPANNING_TREES;
+    evaluation.Evaluation(params);
+    EXPECT_EQ(params.correct_distances, 8u);
+    EXPECT_EQ(params.unreachable_in_approximation, 0u);
 }
