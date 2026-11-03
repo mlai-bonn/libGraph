@@ -70,15 +70,6 @@ inline void BFSSpanningTrees(const GraphStruct& graph, std::vector<GraphStruct>&
 inline void BFSSpanningTrees(GraphExtended& graph, std::vector<GraphStruct>& trees, int tree_number, int seed, const std::string& output_path = "");
 
 namespace spanning_tree_detail {
-    // GraphExtended::ResetSearchInformation leaves _visited_id == 0 with every _visited entry 0 after a resize,
-    // which marks all nodes as visited (P-15). Bump the id in that case.
-    inline void ResetSearch(GraphExtended &graph) {
-        graph.ResetSearchInformation();
-        if (graph._visited_id == 0) {
-            ++graph._visited_id;
-        }
-    }
-
     inline void CheckRoot(const GraphStruct &graph, NodeId root_node_id, const std::string &where) {
         if (root_node_id != static_cast<NodeId>(-1) && root_node_id >= graph.nodes()) {
             throw std::out_of_range(where + ": root node " + std::to_string(root_node_id) + " is not a node of the graph");
@@ -210,7 +201,7 @@ inline int BFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_
     if (graph.nodes() > 0) {
         ++components;
         spanning_tree_detail::CheckRoot(graph, root_node_id, "BFSSpanningTree");
-        spanning_tree_detail::ResetSearch(graph);
+        graph.ResetSearchInformation();
 
         std::mt19937_64 generator(seed);
         if (root_node_id == static_cast<NodeId>(-1)){
@@ -387,7 +378,7 @@ inline int DFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_
     if (graph.nodes() == 0) {
         return 0;
     }
-    spanning_tree_detail::ResetSearch(graph);
+    graph.ResetSearchInformation();
     return spanning_tree_detail::DFSForest(static_cast<const GraphStruct &>(graph), tree, root_node_id,
                                            [&](NodeId node) { return graph._visited[node] == graph._visited_id; },
                                            [&](NodeId node) { graph._visited[node] = graph._visited_id; },
