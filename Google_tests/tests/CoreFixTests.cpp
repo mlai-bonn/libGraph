@@ -417,3 +417,23 @@ TEST(CoreLabelQueries, ConcurrentFirstQueriesAreSafe) {
         EXPECT_EQ(totals[t], 2 * g.edges());
     }
 }
+
+// ---------------------------------------------------------------- P-15: GraphExtended search state
+
+TEST(CoreGraphExtended, ResetAfterGrowthMarksNothingVisited) {
+    GraphExtended g;
+    g.AddNodes(3);
+    g.AddEdge(0, 1);
+    g.ResetSearchInformation();
+    ASSERT_EQ(g._visited.size(), 3);
+    ASSERT_EQ(g._parents.size(), 3); // was never resized
+    for (NodeId v = 0; v < 3; ++v) {
+        EXPECT_NE(g._visited[v], g._visited_id) << v; // used to count every node as visited
+        EXPECT_EQ(g._distances[v], static_cast<NodeId>(-1));
+    }
+    g._visited[1] = g._visited_id;
+    g.ResetSearchInformation();
+    EXPECT_NE(g._visited[1], g._visited_id);
+    std::vector<std::vector<NodeId>> components;
+    EXPECT_EQ(GraphAlgorithms::GetConnectedComponents(g, components), 2);
+}

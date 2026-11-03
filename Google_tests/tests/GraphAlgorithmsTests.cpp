@@ -2,6 +2,7 @@
 // Created by florian on 24.10.23.
 //
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <iostream>
@@ -231,9 +232,7 @@ TEST(BiconnectedComponentTestSuite, ExampleCircleWithSpikes) {
     EXPECT_EQ(graph_components[3].edges(), 3);
 }
 
-// DISABLED until P-15: GraphExtended does not resize its search tables (_visited, _distances, _parents)
-// after AddNode, so the BCC on GraphExtended reads out of bounds.
-TEST(BiconnectedComponentTestSuite, DISABLED_ExampleCircleWithSpikesGraphExtended) {
+TEST(BiconnectedComponentTestSuite, ExampleCircleWithSpikesGraphExtended) {
     int size = 3;
     int spikes = 3;
     GraphExtended spike_circle = GraphExtended(SimplePatterns::Circle(size));
@@ -241,24 +240,23 @@ TEST(BiconnectedComponentTestSuite, DISABLED_ExampleCircleWithSpikesGraphExtende
         NodeId new_node = spike_circle.AddNode();
         spike_circle.AddEdge(i, new_node);
     }
+    // the order of the components is not specified (and differs from the GraphStruct overload)
     std::vector<std::vector<NodeId>> components;
     GraphAlgorithms::GetBiconnectedComponents(spike_circle, components);
-    EXPECT_EQ(components.size(), size + 1);
-    EXPECT_EQ(components[0].size(), 2);
-    EXPECT_EQ(components[1].size(), 2);
-    EXPECT_EQ(components[2].size(), 2);
-    EXPECT_EQ(components[3].size(), 3);
+    std::vector<size_t> component_sizes;
+    for (const auto& component : components) {
+        component_sizes.push_back(component.size());
+    }
+    std::sort(component_sizes.begin(), component_sizes.end());
+    EXPECT_EQ(component_sizes, std::vector<size_t>({2, 2, 2, 3}));
     std::vector<GraphStruct> graph_components;
     GraphAlgorithms::GetBiconnectedComponents(spike_circle, graph_components);
-    EXPECT_EQ(graph_components.size(), size + 1);
-    EXPECT_EQ(graph_components[0].nodes(), 2);
-    EXPECT_EQ(graph_components[0].edges(), 1);
-    EXPECT_EQ(graph_components[1].nodes(), 2);
-    EXPECT_EQ(graph_components[1].edges(), 1);
-    EXPECT_EQ(graph_components[2].nodes(), 2);
-    EXPECT_EQ(graph_components[2].edges(), 1);
-    EXPECT_EQ(graph_components[3].nodes(), 3);
-    EXPECT_EQ(graph_components[3].edges(), 3);
+    std::vector<std::pair<INDEX, INDEX>> nodes_edges;
+    for (const auto& component : graph_components) {
+        nodes_edges.emplace_back(component.nodes(), component.edges());
+    }
+    std::sort(nodes_edges.begin(), nodes_edges.end());
+    EXPECT_EQ(nodes_edges, (std::vector<std::pair<INDEX, INDEX>>{{2, 1}, {2, 1}, {2, 1}, {3, 3}}));
 }
 
 TEST(BiconnectedComponentTestSuite, ExampleCirclesWithPathConnections) {
