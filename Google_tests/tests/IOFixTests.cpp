@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "libGraph.h"
+#include "LoadSaveGraphDatasets.h"
 #include "io/FileEvaluation.h"
 #include "io/StaticFunctions.h"
 #include "io/io.h"
@@ -200,4 +201,143 @@ TEST(IOArguments, RangesAndListsAreBoundsChecked) {
     std::vector<char*> zero_step;
     for (auto& s : zero_step_storage) zero_step.push_back(s.data());
     EXPECT_THROW(ArgumentRange(zero_step.data(), 7, 1, out), std::invalid_argument);
+}
+
+// ---------------------------------------------------------------- P-49: TU Dortmund loader
+
+namespace {
+/// Writes a TU dataset folder dir/name/name_*.txt; empty strings mean "no such file". The files are made
+/// read-only (C5-25: they were opened in|out, so read-only files loaded as empty).
+std::string WriteTU(const std::string& name, const std::map<std::string, std::string>& files) {
+    const std::string root = libgraph_test::OutDir("tu_" + name);
+    std::filesystem::create_directories(root + name);
+    for (const auto& [suffix, content] : files) {
+        const std::string path = root + name + "/" + name + suffix;
+        {
+            std::ofstream out(path);
+            out << content;
+        }
+        std::filesystem::permissions(path, std::filesystem::perms::owner_read | std::filesystem::perms::group_read |
+                                           std::filesystem::perms::others_read);
+    }
+    return root;
+}
+
+// graph 1: path 1-2-3, graph 2: edge 4-5 (every edge in both directions, as in the TU files)
+const std::string kEdges = "1, 2\n2, 1\n2, 3\n3, 2\n4, 5\n5, 4\n";
+const std::string kIndicator = "1\n1\n1\n2\n2\n";
+} // namespace
+
+TEST(IOTUDataset, LabelsAndAttributes) {
+    const std::string root = WriteTU("TOYLAB", {
+        {"_A.txt", kEdges},
+        {"_graph_indicator.txt", kIndicator},
+        {"_graph_labels.txt", "1\n-1\n"},
+        {"_node_labels.txt", "0\n1\n0\n2\n2\n"},
+        {"_node_attributes.txt", "1.5, 2.5\n3.5, 4.5\n5.5, 6.5\n7.5, 8.5\n9.5, 10.5\n"},
+        {"_edge_labels.txt", "1\n1\n2\n2\n3\n3\n"},
+        {"_edge_attributes.txt", "0.25\n0.25\n0.5\n0.5\n0.75\n0.75\n"},
+    });
+    GraphData<UDataGraph> graphs;
+    std::vector<int> graph_labels;
+    std::vector<std::vector<Label>> node_labels, edge_labels;
+    std::vector<std::vector<std::vector<double>>> node_attributes, edge_attributes;
+    LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "TOYLAB", graphs, graph_labels, &node_labels, &edge_labels,
+                                                   &node_attributes, &edge_attributes, true);
+    ASSERT_EQ(graphs.size(), 2u);
+    EXPECT_EQ(graph_labels, (std::vector<int>{1, -1}));
+    const UDataGraph& g0 = graphs.graphData[0];
+    const UDataGraph& g1 = graphs.graphData[1];
+    EXPECT_EQ(g0.nodes(), 3u);
+    EXPECT_EQ(g0.edges(), 2u);
+    EXPECT_EQ(g1.nodes(), 2u);
+    EXPECT_EQ(g1.edges(), 1u);
+    EXPECT_EQ(g0.labels(), (Labels{0, 1, 0}));
+    EXPECT_EQ(g1.labels(), (Labels{2, 2}));
+    // C5-22: every attribute was the first one; C5-24: node i got all nodes' attributes
+    EXPECT_EQ(g0.GetNodeData(1), (std::vector<double>{1, 3.5, 4.5}));
+    EXPECT_EQ(g1.GetNodeData(0), (std::vector<double>{2, 7.5, 8.5}));
+    // C5-23: edge attributes became zero vectors, then an out-of-bounds read
+    EXPECT_EQ(g0.GetEdgeData({1, 2}), (std::vector<double>{2, 0.5}));
+    EXPECT_EQ(g0.GetEdgeData({2, 1}), (std::vector<double>{2, 0.5}));
+    EXPECT_EQ(g1.GetEdgeData({0, 1}), (std::vector<double>{3, 0.75}));
+    EXPECT_EQ(node_labels, (std::vector<std::vector<Label>>{{0, 1, 0}, {2, 2}}));
+    EXPECT_EQ(edge_labels, (std::vector<std::vector<Label>>{{1, 1, 2, 2}, {3, 3}}));
+    ASSERT_EQ(node_attributes.size(), 2u);
+    EXPECT_EQ(node_attributes[1][1], (std::vector<double>{9.5, 10.5}));
+    ASSERT_EQ(edge_attributes.size(), 2u);
+    EXPECT_EQ(edge_attributes[1].size(), 2u);
+}
+
+TEST(IOTUDataset, UnlabeledDatasetAndGraphStruct) {
+    // C5-24: datasets without _node_labels.txt (IMDB, COLLAB, REDDIT) crashed
+    const std::string root = WriteTU("TOYUNL", {
+        {"_A.txt", kEdges + "\n"}, // a trailing blank line used to add a self-loop in graph 0 (C5-26)
+        {"_graph_indicator.txt", kIndicator},
+    });
+    GraphData<UDataGraph> graphs;
+    std::vector<int> graph_labels;
+    std::vector<std::vector<Label>> node_labels{{7}};
+    LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "TOYUNL", graphs, graph_labels, &node_labels);
+    ASSERT_EQ(graphs.size(), 2u);
+    EXPECT_EQ(graphs.graphData[0].labelType, LABEL_TYPE::UNLABELED);
+    EXPECT_EQ(graphs.graphData[0].edges(), 2u);
+    EXPECT_EQ(graphs.graphData[0].GetNodeData(2), (std::vector<double>{0}));
+    EXPECT_TRUE(node_labels.empty());
+    EXPECT_TRUE(graph_labels.empty());
+    // C5-28: LoadTUDortmundGraphData<GraphStruct> did not compile (T(name, 0) was ambiguous)
+    GraphData<GraphStruct> plain;
+    LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "TOYUNL", plain, graph_labels);
+    ASSERT_EQ(plain.size(), 2u);
+    EXPECT_EQ(plain.graphData[1].nodes(), 2u);
+    EXPECT_TRUE(plain.graphData[1].IsEdge(0, 1));
+}
+
+TEST(IOTUDataset, MalformedInputThrows) {
+    std::vector<int> graph_labels;
+    {
+        const std::string root = WriteTU("BADID", {{"_A.txt", "1, 9\n"}, {"_graph_indicator.txt", kIndicator}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "BADID", g, graph_labels), std::runtime_error);
+    }
+    {
+        const std::string root = WriteTU("CROSS", {{"_A.txt", "1, 4\n"}, {"_graph_indicator.txt", kIndicator}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "CROSS", g, graph_labels), std::runtime_error);
+    }
+    {
+        const std::string root = WriteTU("SHORT", {{"_A.txt", kEdges}, {"_graph_indicator.txt", kIndicator},
+                                                   {"_node_labels.txt", "0\n1\n"}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "SHORT", g, graph_labels), std::runtime_error);
+    }
+    {
+        const std::string root = WriteTU("ORDER", {{"_A.txt", ""}, {"_graph_indicator.txt", "2\n1\n"}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "ORDER", g, graph_labels), std::runtime_error);
+    }
+    {
+        const std::string root = WriteTU("NOIND", {{"_A.txt", kEdges}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "NOIND", g, graph_labels), std::runtime_error);
+    }
+    {
+        const std::string root = WriteTU("TEXT", {{"_A.txt", "1, x\n"}, {"_graph_indicator.txt", kIndicator}});
+        GraphData<UDataGraph> g;
+        EXPECT_THROW(LoadSaveGraphDatasets::LoadTUDortmundGraphData(root, "TEXT", g, graph_labels), std::runtime_error);
+    }
+}
+
+TEST(IOTUDataset, PreprocessForwardsNodeAttributes) {
+    const std::string root = WriteTU("TOYPRE", {
+        {"_A.txt", kEdges},
+        {"_graph_indicator.txt", kIndicator},
+        {"_node_labels.txt", "0\n1\n0\n2\n2\n"},
+        {"_node_attributes.txt", "1\n2\n3\n4\n5\n"},
+    });
+    const std::string out = libgraph_test::OutDir("tu_preprocessed") + "nested/";
+    // C5-27: an existing output folder hid a missing input
+    EXPECT_FALSE(LoadSaveGraphDatasets::PreprocessTUDortmundGraphData("MISSING", root, out, true));
+    EXPECT_TRUE(LoadSaveGraphDatasets::PreprocessTUDortmundGraphData("TOYPRE", root, out, true));
+    EXPECT_TRUE(std::filesystem::exists(out + "TOYPRE.bgf"));
 }
