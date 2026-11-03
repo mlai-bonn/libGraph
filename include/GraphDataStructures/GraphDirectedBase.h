@@ -414,7 +414,8 @@ inline void DGraphStruct::Save(const SaveParams& saveParams) {
                     Out.write((char *) (&L), sizeof(Label));
                 }
             }
-            Out.write((char *) (true), sizeof(bool));
+            const bool onlyGraph = true;
+            Out.write(reinterpret_cast<const char *>(&onlyGraph), sizeof(onlyGraph));
             Out.close();
             break;
         }
