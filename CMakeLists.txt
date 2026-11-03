@@ -7,7 +7,7 @@
 # Consumers: add_subdirectory(libGraph) or FetchContent, then
 #   target_link_libraries(my_target PRIVATE libGraph::libGraph)
 # and include "libGraph.h" (core), "libGraphHops.h" (Hops) or "libGraphGED.h" (GED).
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.21) # PROJECT_IS_TOP_LEVEL
 project(libGraph LANGUAGES CXX)
 
 option(LIBGRAPH_BUILD_TESTS "Build the GoogleTest suite (Google_tests)" ${PROJECT_IS_TOP_LEVEL})
