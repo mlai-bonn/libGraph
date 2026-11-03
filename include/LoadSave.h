@@ -12,6 +12,9 @@
 #include <vector>
 #include <string>
 #include <set>
+#include <charconv>
+#include <sstream>
+#include <tuple>
 #include <stdexcept>
 #include <unordered_map>
 #include "typedefs.h"
@@ -29,6 +32,23 @@ public:
     /// \param Format
     template<typename T>
     static void Convert(const std::string & path, GraphFormat Format = GraphFormat::BGF, const std::string & extension = ".txt");
+
+    // ---- text formats (.edges/.txt, DIMACS, AIDS) and node files (labels, node data) ----
+    struct TextEdgeList;
+    struct NodeIdMap;
+    struct NodeTable;
+    /// Parses a node id; throws std::runtime_error (naming file) if token is not a non-negative integer.
+    static INDEX ParseIndex(const std::string& token, const std::string& file);
+    /// Parses a number (std::stod, the whole token); throws std::runtime_error otherwise.
+    static double ParseValue(const std::string& token, const std::string& file);
+    /// Reads an edge list: blank lines and lines starting with '#', '%' or "c" are skipped, a single number
+    /// is the node count, "u v [features...]" an edge; format "dimacs"/"aids": "p edge n m" and "e u v".
+    static TextEdgeList ReadTextEdgeList(const std::string& path, const std::string& format);
+    /// Maps the file ids to 0 ... n-1: as they are if relabeling is false, if they fit the header count or
+    /// are already 0 ... k-1; otherwise compacted in increasing order. The header count keeps isolated nodes.
+    static NodeIdMap MapNodeIds(const TextEdgeList& list, bool relabeling);
+    /// Reads "id value ..." rows with an optional "# id name1 name2 ..." header.
+    static NodeTable ReadNodeTable(const std::string& path);
 
     /// Reads and validates the BGF/BGFS header of all graphs; throws std::runtime_error on a malformed file.
     static bool ReadBGF(const std::string &extension, std::ifstream &In, int &saveVersion, int &graphNumber,
@@ -377,6 +397,205 @@ inline void LoadSave::ReadBGFGraphs(const std::string& path, const std::string& 
                     graphsNodeFeatureNames[i], graphsEdgeFeatureNames[i], &graph);
         graph.SetPath(path);
     }
+}
+
+
+
+/// Edge list read from a text file (.edges/.txt, DIMACS, AIDS), with the ids as in the file
+/// (DIMACS ids are converted to 0-based).
+struct LoadSave::TextEdgeList {
+    std::vector<std::pair<INDEX, INDEX>> edges;
+    std::vector<std::vector<double>> features;  // edge feature values per edge (parallel to edges)
+    std::vector<std::string> featureNames;      // from a leading "# idA idB name1 name2 ..." line
+    INDEX headerNodes = 0;                      // node count from a header line ("n" or "p edge n m")
+    bool hasHeaderNodes = false;
+};
+
+/// Mapping from the ids of a text file to node ids 0 ... nodes-1.
+struct LoadSave::NodeIdMap {
+    INDEX nodes = 0;
+    std::unordered_map<INDEX, INDEX> originalToNew; // empty if the ids are used as they are
+    std::vector<INDEX> newToOriginal;               // empty if the ids are used as they are
+    INDEX map(const INDEX original, const std::string& file) const {
+        if (newToOriginal.empty()) {
+            if (original >= nodes) {
+                throw std::runtime_error("Load: unknown node id " + std::to_string(original) + " in " + file);
+            }
+            return original;
+        }
+        const auto it = originalToNew.find(original);
+        if (it == originalToNew.end()) {
+            throw std::runtime_error("Load: unknown node id " + std::to_string(original) + " in " + file);
+        }
+        return it->second;
+    }
+};
+
+/// Rows "id value1 value2 ..." of a node file, with the column names of a "# id name1 name2 ..." header.
+struct LoadSave::NodeTable {
+    std::vector<std::string> names;
+    std::vector<std::pair<INDEX, std::vector<double>>> rows;
+};
+
+inline INDEX LoadSave::ParseIndex(const std::string& token, const std::string& file) {
+    INDEX value = 0;
+    const auto [end, error] = std::from_chars(token.data(), token.data() + token.size(), value);
+    if (error != std::errc() || end != token.data() + token.size()) {
+        throw std::runtime_error("Load: '" + token + "' in " + file + " is not a node id");
+    }
+    return value;
+}
+
+inline double LoadSave::ParseValue(const std::string& token, const std::string& file) {
+    try {
+        std::size_t used = 0;
+        const double value = std::stod(token, &used);
+        if (used == token.size()) {
+            return value;
+        }
+    } catch (const std::exception&) {
+    }
+    throw std::runtime_error("Load: '" + token + "' in " + file + " is not a number");
+}
+
+namespace libgraph_detail {
+/// Splits a line into whitespace separated tokens; returns false for blank lines and comments
+/// (lines starting with '#' or '%', or with the token "c"). A '#' line's tokens (without '#') go to comment.
+inline bool tokenize_line(const std::string& line, std::vector<std::string>& tokens, std::vector<std::string>* comment) {
+    tokens.clear();
+    std::istringstream iss(line);
+    std::string token;
+    while (iss >> token) {
+        tokens.push_back(token);
+    }
+    if (tokens.empty()) {
+        return false;
+    }
+    if (tokens[0][0] == '#' || tokens[0][0] == '%') {
+        if (comment != nullptr) {
+            comment->assign(tokens.begin(), tokens.end());
+            if ((*comment)[0].size() == 1) {
+                comment->erase(comment->begin());
+            } else {
+                (*comment)[0] = (*comment)[0].substr(1);
+            }
+        }
+        tokens.clear();
+        return false;
+    }
+    if (tokens[0] == "c") {
+        tokens.clear();
+        return false;
+    }
+    return true;
+}
+} // namespace libgraph_detail
+
+inline LoadSave::TextEdgeList LoadSave::ReadTextEdgeList(const std::string& path, const std::string& format) {
+    std::ifstream infile(path);
+    if (!infile) {
+        throw std::runtime_error("Load: cannot open " + path);
+    }
+    const bool dimacs = format == "dimacs" || format == "aids";
+    TextEdgeList list;
+    std::string line;
+    std::vector<std::string> tokens; // declared per line (they used to be reused across lines)
+    std::vector<std::string> comment;
+    while (std::getline(infile, line)) {
+        comment.clear();
+        if (!libgraph_detail::tokenize_line(line, tokens, &comment)) {
+            // "# idA idB name1 name2 ..." before the first edge names the edge features
+            if (comment.size() > 2 && list.edges.empty() && list.featureNames.empty() && !dimacs) {
+                list.featureNames.assign(comment.begin() + 2, comment.end());
+            }
+            continue;
+        }
+        if (dimacs) {
+            if (tokens[0] == "p") {
+                if (tokens.size() >= 3) {
+                    list.headerNodes = ParseIndex(tokens[2], path);
+                    list.hasHeaderNodes = true;
+                }
+            } else if (tokens[0] == "e" && tokens.size() >= 3) {
+                const INDEX u = ParseIndex(tokens[1], path);
+                const INDEX v = ParseIndex(tokens[2], path);
+                if (u == 0 || v == 0) {
+                    throw std::runtime_error("Load: DIMACS node ids start at 1 (" + path + ")");
+                }
+                list.edges.emplace_back(u - 1, v - 1);
+                list.features.emplace_back();
+            }
+            continue;
+        }
+        if (tokens.size() == 1) {
+            // a single number is the node count (isolated nodes included)
+            list.headerNodes = std::max(list.headerNodes, ParseIndex(tokens[0], path));
+            list.hasHeaderNodes = true;
+            continue;
+        }
+        list.edges.emplace_back(ParseIndex(tokens[0], path), ParseIndex(tokens[1], path));
+        std::vector<double> values;
+        values.reserve(tokens.size() - 2);
+        for (std::size_t k = 2; k < tokens.size(); ++k) {
+            values.push_back(ParseValue(tokens[k], path)); // used to be parsed with stoull (C2-19)
+        }
+        list.features.push_back(std::move(values));
+    }
+    return list;
+}
+
+inline LoadSave::NodeIdMap LoadSave::MapNodeIds(const TextEdgeList& list, const bool relabeling) {
+    NodeIdMap ids;
+    std::vector<INDEX> distinct;
+    distinct.reserve(2 * list.edges.size());
+    for (const auto& [u, v] : list.edges) {
+        distinct.push_back(u);
+        distinct.push_back(v);
+    }
+    std::sort(distinct.begin(), distinct.end());
+    distinct.erase(std::unique(distinct.begin(), distinct.end()), distinct.end());
+    const INDEX bound = distinct.empty() ? 0 : distinct.back() + 1; // max id + 1
+    const bool fitsHeader = list.hasHeaderNodes && bound <= list.headerNodes;
+    if (!relabeling || fitsHeader || distinct.size() == bound) {
+        // ids used as they are; the header count keeps isolated nodes
+        ids.nodes = std::max(bound, list.headerNodes);
+        return ids;
+    }
+    // compact the ids to 0 ... k-1 in increasing order
+    ids.newToOriginal = distinct;
+    ids.originalToNew.reserve(distinct.size());
+    for (INDEX i = 0; i < distinct.size(); ++i) {
+        ids.originalToNew.emplace(distinct[i], i);
+    }
+    ids.nodes = std::max<INDEX>(distinct.size(), list.headerNodes);
+    return ids;
+}
+
+inline LoadSave::NodeTable LoadSave::ReadNodeTable(const std::string& path) {
+    std::ifstream infile(path);
+    if (!infile) {
+        throw std::runtime_error("Load: cannot open " + path);
+    }
+    NodeTable table;
+    std::string line;
+    std::vector<std::string> tokens;
+    std::vector<std::string> comment;
+    while (std::getline(infile, line)) {
+        comment.clear();
+        if (!libgraph_detail::tokenize_line(line, tokens, &comment)) {
+            if (comment.size() > 1 && table.rows.empty() && table.names.empty()) {
+                table.names.assign(comment.begin() + 1, comment.end());
+            }
+            continue;
+        }
+        std::vector<double> values;
+        values.reserve(tokens.size() - 1);
+        for (std::size_t k = 1; k < tokens.size(); ++k) {
+            values.push_back(ParseValue(tokens[k], path));
+        }
+        table.rows.emplace_back(ParseIndex(tokens[0], path), std::move(values));
+    }
+    return table;
 }
 
 

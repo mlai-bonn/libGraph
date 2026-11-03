@@ -18,8 +18,6 @@ struct DGraphStruct : public GraphStruct {
 
 
     //Load and save
-    using GraphStruct::Load;
-    void Load(const std::string &graphPath, const LoadOptions& options) override;
     bool IsDirected() const override { return true; }
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
@@ -65,6 +63,7 @@ struct DGraphStruct : public GraphStruct {
 protected:
     void on_nodes_added(INDEX number, const std::vector<std::vector<double>>& nodeData) override;
     void on_node_removed(NodeId nodeId) override;
+    void on_edges_rebuilt() override;
 };
 
 
@@ -100,8 +99,8 @@ inline DGraphStruct::DGraphStruct(const std::string& name, const INDEX size, con
 /// \param withLabels
 /// \param labelPath
 inline DGraphStruct::DGraphStruct(const std::filesystem::path & graphPath, const LoadOptions& options){
-    // used to call GraphStruct::Load, which stored every arc in both directions (C2-11)
-    DGraphStruct::Load(graphPath.string(), options);
+    // the loaders add arcs one-way for directed types (IsDirected); in/out degrees via the node hooks
+    GraphStruct::Load(graphPath.string(), options);
 }
 
 inline INDEX DGraphStruct::out_degree(NodeId node) {
@@ -206,66 +205,6 @@ inline DGraphStruct DGraphStruct::GetBFSTree(const GraphStruct &graph, const Nod
     return BFSTree;
 }
 
-inline void DGraphStruct::Load(const std::string &graphPath, const LoadOptions& options) {
-    const std::string extension = std::filesystem::path(graphPath).extension().string();
-    if (!std::filesystem::is_regular_file(graphPath) || extension != ".bin") {
-        // .bgf/.bgfs and the text formats: the base loader adds every arc through the virtual AddEdge,
-        // which is the directed one here
-        GraphStruct::Load(graphPath, options);
-        return;
-    }
-    std::ifstream In(graphPath, std::ios::in | std::ios::binary);
-    if (!In) {
-        throw std::runtime_error("Load: cannot open " + graphPath);
-    }
-    this->_path = std::filesystem::path(graphPath).remove_filename().string();
-    unsigned int stringLength = 0;
-    In.read(reinterpret_cast<char *>(&stringLength), sizeof(stringLength));
-    std::string Name(stringLength, '\0');
-    In.read(Name.data(), stringLength);
-    GraphType Type = GraphType::GENERAL;
-    In.read(reinterpret_cast<char *>(&Type), sizeof(GraphType));
-    INDEX size = 0;
-    INDEX arcs = 0;
-    In.read(reinterpret_cast<char *>(&size), sizeof(INDEX));
-    In.read(reinterpret_cast<char *>(&arcs), sizeof(INDEX));
-    if (!In) {
-        throw std::runtime_error("Load: truncated header in " + graphPath);
-    }
-    this->Reset(0);
-    this->_name = Name;
-    this->AddNodes(size);
-    for (INDEX i = 0; i < arcs; ++i) {
-        INDEX Src = 0;
-        INDEX Dst = 0;
-        In.read(reinterpret_cast<char *>(&Src), sizeof(INDEX));
-        In.read(reinterpret_cast<char *>(&Dst), sizeof(INDEX));
-        if (!In || Src >= size || Dst >= size) {
-            throw std::runtime_error("Load: invalid arc " + std::to_string(i) + " in " + graphPath);
-        }
-        // the writer stores every arc once (Src -> Dst); it used to be read in both directions
-        this->AddEdge(Src, Dst, CheckExistence(false));
-    }
-    bool Labeled = false;
-    In.read(reinterpret_cast<char *>(&Labeled), sizeof(bool));
-    if (Labeled) {
-        Labels labels(size);
-        for (INDEX i = 0; i < size; ++i) {
-            In.read(reinterpret_cast<char *>(&labels[i]), sizeof(Label));
-        }
-        if (!In) {
-            throw std::runtime_error("Load: truncated labels in " + graphPath);
-        }
-        if (options.withLabels) {
-            this->SetLabels(&labels);
-        }
-    }
-    this->graphType = Type;
-    if (GraphFunctions::CheckTree(*this)) {
-        this->graphType = GraphType::TREE;
-    }
-}
-
 inline void DGraphStruct::Init(const std::string &name, int size, int edges, int nodeFeatures, int edgeFeatures,
                         const std::vector<std::string> &nodeFeatureNames,
                         const std::vector<std::string> &edgeFeatureNames) {
@@ -279,6 +218,17 @@ inline void DGraphStruct::Reset(const INDEX size) {
     GraphStruct::Reset(size);
     this->_in_degrees.assign(size, 0);
     this->_out_degrees.assign(size, 0);
+}
+
+inline void DGraphStruct::on_edges_rebuilt() {
+    this->_in_degrees.assign(this->nodes(), 0);
+    this->_out_degrees.assign(this->nodes(), 0);
+    for (NodeId source = 0; source < this->nodes(); ++source) {
+        this->_out_degrees[source] = this->_graph[source].size();
+        for (const NodeId destination : this->_graph[source]) {
+            ++this->_in_degrees[destination];
+        }
+    }
 }
 
 inline void DGraphStruct::on_nodes_added(INDEX, const std::vector<std::vector<double>>&) {

@@ -1,6 +1,7 @@
 // Regression tests for the Phase 2 fixes of PLAN.md: API signatures (P-09), directed graphs (P-22) and
 // the save/load round trips (P-18 ... P-24, P-55).
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -309,4 +310,107 @@ TEST(IOWriters, GraphFormatPrintsEveryName) {
     std::ostringstream os;
     os << GraphFormat::EDGES << "," << GraphFormat::GRAPHLIST << "," << GraphFormat::PEREGRINE_DATA;
     EXPECT_EQ(os.str(), "EDGES,GRAPHLIST,PEREGRINE_DATA"); // EDGES used to print "EDGESUNKNOWN"
+}
+
+// ---------------------------------------------------------------- P-19: text loaders
+
+namespace {
+std::string WriteFile(const std::string& dir, const std::string& name, const std::string& content) {
+    std::ofstream file(dir + name);
+    file << content;
+    return dir + name;
+}
+}
+
+TEST(IOText, EdgesWithCommentsBlankLinesAndHeaderCount) {
+    const std::string out = libgraph_test::OutDir("IOText_Edges");
+    // blank lines used to repeat the previous edge, '%' and '#comment' lines threw, isolated nodes were lost
+    const std::string file = WriteFile(out, "g.edges", "% konect header\n#comment\n6\n0 1\n\n\n1 2\n  \n2 0\nc note\n1 0\n");
+    const GraphStruct g(file);
+    EXPECT_EQ(g.nodes(), 6);
+    EXPECT_EQ(g.edges(), 3);
+    EXPECT_EQ(g.degree(5), 0);
+    EXPECT_TRUE(g.IsEdge(0, 2));
+}
+
+TEST(IOText, IdsAreCompactedAndLabelsKeyedById) {
+    const std::string out = libgraph_test::OutDir("IOText_Labels");
+    const std::string file = WriteFile(out, "g.edges", "10 30\n30 20\n");
+    const std::string labelFile = WriteFile(out, "g.labels", "30 3\n10 1\n20 2\n");
+    const GraphStruct g(file, LoadOptions{.withLabels = true, .labelPath = labelFile});
+    ASSERT_EQ(g.nodes(), 3);
+    EXPECT_EQ(g.labels(), Labels({1, 2, 3})); // used to be assigned in file order
+    EXPECT_EQ(g.IdsToOriginalIds.at(2), 30);  // new id -> original id
+    EXPECT_TRUE(g.IsEdge(0, 2));
+    const std::string shortLabels = WriteFile(out, "short.labels", "30 3\n10 1\n");
+    EXPECT_THROW(GraphStruct(file, LoadOptions{.withLabels = true, .labelPath = shortLabels}), std::runtime_error);
+    const std::string unknown = WriteFile(out, "unknown.labels", "30 3\n10 1\n99 2\n");
+    EXPECT_THROW(GraphStruct(file, LoadOptions{.withLabels = true, .labelPath = unknown}), std::runtime_error);
+    // write_graph_nodes prints original ids (used to print 0 for ids loaded by the base class)
+    GraphStruct copy = g;
+    copy.write_graph_nodes(out, "nodes", Nodes{0, 2});
+    std::ifstream nodes(out + "nodes.nodes");
+    const std::string text((std::istreambuf_iterator<char>(nodes)), std::istreambuf_iterator<char>());
+    EXPECT_EQ(text, "10 30");
+}
+
+TEST(IOText, RelabelingFalseKeepsIds) {
+    const std::string out = libgraph_test::OutDir("IOText_NoRelabel");
+    const std::string file = WriteFile(out, "g.edges", "1 3\n3 2\n");
+    const GraphStruct kept(file, LoadOptions{.relabeling = false});
+    EXPECT_EQ(kept.nodes(), 4);
+    EXPECT_TRUE(kept.IsEdge(1, 3));
+    const GraphStruct compacted(file);
+    EXPECT_EQ(compacted.nodes(), 3);
+    EXPECT_TRUE(compacted.IsEdge(0, 2));
+}
+
+TEST(IOText, DimacsCommentsAndOneBasedIds) {
+    const std::string out = libgraph_test::OutDir("IOText_Dimacs");
+    // a "c comment" line used to reach std::stoull and terminate the program
+    const std::string file = WriteFile(out, "g.dimacs", "c a comment\np edge 4 2\ne 1 2\ne 2 3\n");
+    const GraphStruct g(file, LoadOptions{.format = "dimacs"});
+    EXPECT_EQ(g.nodes(), 4);
+    EXPECT_EQ(g.edges(), 2);
+    EXPECT_TRUE(g.IsEdge(0, 1));
+    EXPECT_TRUE(g.IsEdge(1, 2));
+}
+
+TEST(IOText, MalformedLinesThrow) {
+    const std::string out = libgraph_test::OutDir("IOText_Malformed");
+    EXPECT_THROW(GraphStruct(WriteFile(out, "a.edges", "0 1\nx 2\n")), std::runtime_error);
+    EXPECT_THROW(GraphStruct(WriteFile(out, "b.edges", "0 -1\n")), std::runtime_error);
+    EXPECT_THROW(GraphStruct(out + "missing.edges"), std::runtime_error);
+    EXPECT_THROW(GraphStruct(WriteFile(out, "c.unknown", "0 1\n")), std::invalid_argument);
+}
+
+TEST(IOText, DataGraphFeaturesAreParsedAsDoubles) {
+    const std::string out = libgraph_test::OutDir("IOText_Data");
+    const std::string edges = WriteFile(out, "g.edges", "# a b weight sign\n0 1 0.75 -1\n1 2 2.5 1\n");
+    const std::string data = WriteFile(out, "g.data", "# id label size\n0 4 1.5\n1 5 2\n2 4 -3\n");
+    const UDataGraph g(edges, LoadOptions{.withLabels = true, .labelPath = data});
+    // "0.75" used to become 0 and "-1" 18446744073709551615 (stoull)
+    EXPECT_EQ(g.GetEdgeData(EDGE{1, 0}), std::vector<double>({0.75, -1.0}));
+    EXPECT_EQ(g.GetEdgeData(EDGE{0, 1}, "sign"), -1.0);
+    EXPECT_EQ(g.GetNodeData(2), std::vector<double>({4.0, -3.0}));
+    EXPECT_EQ(g.labels(), Labels({4, 5, 4}));
+    const DDataGraph d(edges, LoadOptions{.withLabels = true, .labelPath = data});
+    EXPECT_EQ(d.GetEdgeData(EDGE{1, 2}), std::vector<double>({2.5, 1.0}));
+    EXPECT_FALSE(d.IsEdge(1, 0));
+    EXPECT_EQ(d.GetNodeData(0, "size"), 1.5);
+}
+
+TEST(IOText, BulkLoadOfAHubKeepsRowsSorted) {
+    const std::string out = libgraph_test::OutDir("IOText_Hub");
+    std::string content;
+    // a hub with 20000 leaves in descending order (quadratic with sorted insertion)
+    for (int leaf = 20000; leaf >= 1; --leaf) {
+        content += "0 " + std::to_string(leaf) + "\n";
+    }
+    content += "5 0\n"; // duplicate in the other direction
+    const GraphStruct g(WriteFile(out, "hub.edges", content));
+    EXPECT_EQ(g.edges(), 20000);
+    EXPECT_EQ(g.degree(0), 20000);
+    EXPECT_TRUE(std::is_sorted(g.get_neighbors(0).begin(), g.get_neighbors(0).end()));
+    EXPECT_EQ(g.maxDegree, 20000);
 }

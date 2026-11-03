@@ -21,6 +21,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include "typedefs.h"
 #include "GraphFunctions.h"
 #include "LoadSave.h"
@@ -761,6 +762,21 @@ protected:
         nodes.insert(std::upper_bound(nodes.begin(), nodes.end(), value), value);
     }
 
+    // ---- loading (shared by all graph types) ----
+    /// Reads a text edge list (.edges/.txt, DIMACS, AIDS) and the optional label/node data file.
+    void load_text(const std::string& path, const LoadOptions& options);
+    /// Reads the .bin format.
+    void load_binary(const std::string& path, const LoadOptions& options);
+    /// Replaces all edges by edgeList (node ids must exist; duplicates are dropped, the first one keeps
+    /// its features); edgeFeatures, if given, is parallel to edgeList.
+    void build_from_edge_list(const std::vector<std::pair<INDEX, INDEX>>& edgeList, const std::vector<std::vector<double>>* edgeFeatures);
+    /// Loader hooks for data graphs (the base graph ignores edge features and node data).
+    virtual void set_loaded_edge_feature_names(const std::vector<std::string>& names) { (void) names; }
+    virtual void set_loaded_edge_data(NodeId source, NodeId destination, const std::vector<double>& data) { (void) source; (void) destination; (void) data; }
+    virtual void set_loaded_node_data(const std::vector<std::string>& names, const std::vector<std::pair<NodeId, std::vector<double>>>& rows) { (void) names; (void) rows; }
+    /// Called after build_from_edge_list replaced the adjacency (directed graphs recount in/out degrees).
+    virtual void on_edges_rebuilt() {}
+
     /// The single implementation behind all AddNode(s) overloads.
     INDEX add_nodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData);
 
@@ -1353,12 +1369,14 @@ inline void GraphStruct::write_graph_nodes(const std::string & graphPath, const 
     bool FirstLine = true;
     for (NodeId x : nodes) {
         if (FirstLine) {
-            Out << this->IdsToOriginalIds[x];
             FirstLine = false;
         }
         else{
-            Out << " " << this->IdsToOriginalIds[x];
+            Out << " ";
         }
+        // original id if the loader compacted the ids (used to insert and print 0 for unknown ids)
+        const auto it = this->IdsToOriginalIds.find(x);
+        Out << (it == this->IdsToOriginalIds.end() ? x : it->second);
     }
     Out.close();
 }
@@ -1375,384 +1393,229 @@ inline void GraphStruct::SetLabels(const Labels* labels) {
 }
 
 inline void GraphStruct::Load(const std::string &graphPath, const LoadOptions& options) {
-    const bool withLabels = options.withLabels;
-    const std::string& labelPath = options.labelPath;
-    const std::string& format = options.format;
-    const std::string& search_name = options.searchName;
-    int graphId = 0;
     std::string path = graphPath;
-    if (!search_name.empty()) {
-        std::vector<std::string> possible_files;
+    if (!options.searchName.empty() && std::filesystem::is_directory(path)) {
+        // the single file in the directory whose name contains searchName (case-insensitive)
+        auto lower = [](std::string text) {
+            std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            return text;
+        };
+        const std::string lower_name = lower(options.searchName);
         std::vector<std::string> files;
         for (const auto &entry: std::filesystem::directory_iterator(path)) {
-            if (entry.is_regular_file()) {
-                possible_files.emplace_back(entry.path().string());
+            if (entry.is_regular_file() && lower(entry.path().filename().string()).find(lower_name) != std::string::npos) {
+                files.emplace_back(entry.path().string());
             }
         }
-        for (const auto &p: possible_files) {
-            std::string lower_name = search_name;
-            std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(),
-                           [](unsigned char c) { return std::tolower(c); } // correct
-            );
-            std::string path_lower = p;
-            std::transform(path_lower.begin(), path_lower.end(), path_lower.begin(),
-                           [](unsigned char c) { return std::tolower(c); } // correct
-            );
-            if (path_lower.find(lower_name) != std::string::npos) {
-                files.emplace_back(p);
-            }
+        if (files.size() != 1) {
+            throw std::runtime_error("Load: " + std::to_string(files.size()) + " files in " + path + " match '" +
+                                     options.searchName + "' (expected exactly one)");
         }
-        if (files.size() == 1){
-            path = files[0];
-        }
+        path = files[0];
     }
-
-    if (std::filesystem::is_regular_file(path)) {
-        this->_path = std::filesystem::path(path).remove_filename().string();
-        std::string extension = std::filesystem::path(path).extension().string();
-        if (extension == ".bgf" || extension == ".bgfs") {
-            // reads graph 0 of the file (validated, see LoadSave::ReadBGF)
-            LoadSave::ReadBGFGraph(path, extension, *this, 0);
-        }
-        else if (extension == ".bin") {
-            std::ifstream In(path, std::ios::in | std::ios::binary);
-            std::string Name;
-            unsigned int stringLength;
-            In.read((char *) (&stringLength), sizeof(stringLength));
-            Name.resize(stringLength);
-            In.read((char *) Name.c_str(), stringLength);
-            this->_name = Name;
-            In.read((char *) (&this->graphType), sizeof(GraphType));
-            In.read((char *) (&this->_nodes), sizeof(INDEX));
-            In.read((char *) (&this->_edges), sizeof(INDEX));
-            for (INDEX i = 0; i < nodes(); ++i) {
-                this->_graph.emplace_back();
-            }
-            for (INDEX i = 0; i < edges(); ++i) {
-                INDEX Src = 0;
-                INDEX Dst = 0;
-                In.read((char *) (&Src), sizeof(INDEX));
-                In.read((char *) (&Dst), sizeof(INDEX));
-                if (this->_graph.size() > std::max(Src, Dst)) {
-                    this->_graph[Src].emplace_back(Dst);
-                    if (Src != Dst) {
-                        this->_graph[Dst].emplace_back(Src);
-                    }
-                }
-            }
-            this->_degrees = std::vector<INDEX>(nodes(), 0);
-            INDEX Id = 0;
-            for (auto const &graphNode: this->_graph) {
-                this->_degrees[Id] = (INDEX) graphNode.size();
-                if (this->_degrees[Id] > this->maxDegree) {
-                    this->maxDegree = static_cast<int>(this->_degrees[Id]);
-                }
-                ++Id;
-            }
-            bool Labeled = false;
-            In.read((char *) (&Labeled), sizeof(bool));
-            if (Labeled && !withLabels) {
-                // skip the labels, so that the trailing flag is read from the right position (A-M4)
-                In.seekg(static_cast<std::streamoff>(nodes() * sizeof(Label)), std::ios::cur);
-            }
-            if (Labeled && withLabels) {
-                Label L;
-                for (INDEX i = 0; i < nodes(); ++i) {
-                    In.read((char *) (&L), sizeof(Label));
-                    this->_labels.emplace_back(L);
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-
-            }
-            bool OnlyGraph;
-            In.read((char *) (&OnlyGraph), sizeof(bool));
-            if (!OnlyGraph) {
-            }
-            In.close();
-        } else if (extension == ".edges" || extension == ".txt") {
-            std::string graph_name = std::filesystem::path(path).stem().string();
-            this->_name = graph_name;
-            NodeId src;
-            NodeId dest;
-            std::string a, b;
-            std::string line;
-            std::ifstream infile(path);
-            std::vector<std::pair<INDEX, INDEX>> graphEdges;
-            std::set<INDEX> graphNodeIds;
-            std::unordered_map<INDEX, INDEX> originalIdsToNodeIds;
-            while (std::getline(infile, line)) {
-                std::istringstream iss(line);
-                iss >> a;
-                if (a == "#") {
-                    continue;
-                }
-                iss >> b;
-                // Check if file is of format
-                // num_nodes
-                // node_idA node_idB
-                // ...
-                if (b.empty()) {
-                    for (INDEX i = 0; i < std::stoull(a); ++i) {
-                        this->_graph.emplace_back();
-                    }
-                } else {
-                    src = std::stoull(a);
-                    dest = std::stoull(b);
-                    graphEdges.emplace_back(src, dest);
-                    graphNodeIds.emplace(src);
-                    graphNodeIds.emplace(dest);
-                }
-            }
-            // allocate through the node mutators, so that derived types size their tables too
-            this->Reset(0);
-            this->AddNodes(graphNodeIds.size());
-            INDEX nodeCounter = 0;
-            for (auto x: graphNodeIds) {
-                originalIdsToNodeIds.insert({x, nodeCounter});
-                ++nodeCounter;
-            }
-            unsigned int num_edges_duplicates = 0;
-            for (auto edge: graphEdges) {
-                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
-                    std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
-                              << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
-                    if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
-                        std::cout << "It already exists!" << std::endl;
-                        ++num_edges_duplicates;
-                    }
-                }
-            }
-            std::cout << num_edges_duplicates << " edges are not added because of duplicates (directed base _graph)!"
-                      << std::endl;
-            std::cout << graphEdges.size() - num_edges_duplicates << " edges are remaining" << std::endl;
-            if (!labelPath.empty() && withLabels) {
-                std::string label_extension = std::filesystem::path(labelPath).extension().string();
-                std::ifstream label_file(labelPath);
-                if (label_extension == ".vertexids") {
-                    std::string label_line;
-                    _labels = Labels(nodes(), 0);
-                    Label label = 0;
-                    while (std::getline(label_file, label_line)) {
-                        std::istringstream iss(label_line);
-                        std::string token;
-                        while (std::getline(iss, token, ' ')) {
-                            _labels[originalIdsToNodeIds[std::stoi(token)]] = label;
-                        }
-                        ++label;
-                    }
-                } else {
-                    try {
-                        NodeId id;
-                        Label label;
-                        while (label_file >> id >> label) {
-                            _labels.push_back(label);
-                        }
-                    }
-                    catch (...) {
-                    }
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-            }
-        } else if (format == "dimacs") {
-            std::string graph_name = std::filesystem::path(path).stem().string();
-            this->_name = graph_name;
-            NodeId src;
-            NodeId dest;
-            std::string a, b;
-            std::string line;
-            std::ifstream infile(path);
-            std::vector<std::pair<INDEX, INDEX>> graphEdges;
-            std::set<INDEX> graphNodeIds;
-            std::unordered_map<INDEX, INDEX> originalIdsToNodeIds;
-            while (std::getline(infile, line)) {
-                std::istringstream iss(line);
-                iss >> a;
-                if (a == "p") {
-                    continue;
-                }
-                iss >> a;
-                iss >> b;
-                // Check if file is of format
-                // num_nodes
-                // node_idA node_idB
-                // ...
-                if (b.empty()) {
-                    for (INDEX i = 0; i < std::stoull(a); ++i) {
-                        this->_graph.emplace_back();
-                    }
-                } else {
-                    src = std::stoull(a);
-                    dest = std::stoull(b);
-                    graphEdges.emplace_back(src, dest);
-                    graphNodeIds.emplace(src);
-                    graphNodeIds.emplace(dest);
-                }
-            }
-            // allocate through the node mutators, so that derived types size their tables too
-            this->Reset(0);
-            this->AddNodes(graphNodeIds.size());
-            INDEX nodeCounter = 0;
-            for (auto x: graphNodeIds) {
-                originalIdsToNodeIds.insert({x, nodeCounter});
-                ++nodeCounter;
-            }
-            int num_edges_duplicates = 0;
-            for (auto edge: graphEdges) {
-                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
-                    std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
-                              << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
-                    if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
-                        std::cout << "It already exists!" << std::endl;
-                        ++num_edges_duplicates;
-                    }
-                }
-            }
-            if (num_edges_duplicates > 0) {
-                std::cout << num_edges_duplicates << " edges are not added because of duplicates (directed base _graph)!"
-                          << std::endl;
-            }
-            if (!labelPath.empty() && withLabels) {
-                std::string label_extension = std::filesystem::path(labelPath).extension().string();
-                std::ifstream label_file(labelPath);
-                if (label_extension == ".vertexids") {
-                    std::string label_line;
-                    _labels = Labels(nodes(), 0);
-                    Label label = 0;
-                    while (std::getline(label_file, label_line)) {
-                        std::istringstream iss(label_line);
-                        std::string token;
-                        while (std::getline(iss, token, ' ')) {
-                            _labels[originalIdsToNodeIds[std::stoi(token)]] = label;
-                        }
-                        ++label;
-                    }
-                } else {
-                    try {
-                        NodeId id;
-                        Label label;
-                        while (label_file >> id >> label) {
-                            _labels.push_back(label);
-                        }
-                    }
-                    catch (...) {
-                    }
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-            }
-        }else if (format == "aids") {
-            std::string graph_name = std::filesystem::path(path).stem().string();
-            this->_name = graph_name;
-            NodeId src;
-            NodeId dest;
-            std::string a, b;
-            std::string line;
-            std::ifstream infile(path);
-            std::vector<std::pair<INDEX, INDEX>> graphEdges;
-            std::set<INDEX> graphNodeIds;
-            std::unordered_map<INDEX, INDEX> originalIdsToNodeIds;
-            while (std::getline(infile, line)) {
-                std::istringstream iss(line);
-                iss >> a;
-                if (a == "p") {
-                    continue;
-                }
-                iss >> a;
-                iss >> b;
-                // Check if file is of format
-                // num_nodes
-                // node_idA node_idB
-                // ...
-                if (b.empty()) {
-                    for (INDEX i = 0; i < std::stoull(a); ++i) {
-                        this->_graph.emplace_back();
-                    }
-                } else {
-                    src = std::stoull(a);
-                    dest = std::stoull(b);
-                    graphEdges.emplace_back(src, dest);
-                    graphNodeIds.emplace(src);
-                    graphNodeIds.emplace(dest);
-                }
-            }
-            // allocate through the node mutators, so that derived types size their tables too
-            this->Reset(0);
-            this->AddNodes(graphNodeIds.size());
-            INDEX nodeCounter = 0;
-            for (auto x: graphNodeIds) {
-                originalIdsToNodeIds.insert({x, nodeCounter});
-                ++nodeCounter;
-            }
-            int num_edges_duplicates = 0;
-            for (auto edge: graphEdges) {
-                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
-                    std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
-                              << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
-                    if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
-                        std::cout << "It already exists!" << std::endl;
-                        ++num_edges_duplicates;
-                    }
-                }
-            }
-            if (num_edges_duplicates > 0) {
-                std::cout << num_edges_duplicates << " edges are not added because of duplicates (directed base _graph)!"
-                          << std::endl;
-            }
-            if (!labelPath.empty() && withLabels) {
-                std::string label_extension = std::filesystem::path(labelPath).extension().string();
-                std::ifstream label_file(labelPath);
-                if (label_extension == ".vertexids") {
-                    std::string label_line;
-                    _labels = Labels(nodes(), 0);
-                    Label label = 0;
-                    while (std::getline(label_file, label_line)) {
-                        std::istringstream iss(label_line);
-                        std::string token;
-                        while (std::getline(iss, token, ' ')) {
-                            _labels[originalIdsToNodeIds[std::stoi(token)]] = label;
-                        }
-                        ++label;
-                    }
-                } else {
-                    try {
-                        NodeId id;
-                        Label label;
-                        while (label_file >> id >> label) {
-                            _labels.push_back(label);
-                        }
-                    }
-                    catch (...) {
-                    }
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-            }
-        }
+    if (!std::filesystem::is_regular_file(path)) {
+        throw std::runtime_error("Load: " + path + " is not a file");
     }
-
+    this->_path = std::filesystem::path(path).remove_filename().string();
+    const std::string extension = std::filesystem::path(path).extension().string();
+    if (options.format == "dimacs" || options.format == "aids") {
+        this->load_text(path, options);
+    } else if (extension == ".bgf" || extension == ".bgfs") {
+        // reads graph 0 of the file (validated, see LoadSave::ReadBGF)
+        LoadSave::ReadBGFGraph(path, extension, *this, 0);
+    } else if (extension == ".bin") {
+        this->load_binary(path, options);
+    } else if (extension == ".edges" || extension == ".txt") {
+        this->load_text(path, options);
+    } else {
+        throw std::invalid_argument("Load: unknown graph file format of " + path +
+                                    " (use .bgf, .bgfs, .bin, .edges or .txt, or LoadOptions::format)");
+    }
     this->sortNeighborIds();
     if (GraphFunctions::CheckTree(*this)){
         this->SetType(GraphType::TREE);
     }
+}
 
+inline void GraphStruct::load_binary(const std::string& path, const LoadOptions& options) {
+    std::ifstream In(path, std::ios::in | std::ios::binary);
+    if (!In) {
+        throw std::runtime_error("Load: cannot open " + path);
+    }
+    unsigned int stringLength = 0;
+    In.read(reinterpret_cast<char *>(&stringLength), sizeof(stringLength));
+    if (!In || stringLength > (1u << 20)) {
+        throw std::runtime_error("Load: invalid header in " + path);
+    }
+    std::string Name(stringLength, '\0');
+    In.read(Name.data(), stringLength);
+    GraphType Type = GraphType::GENERAL;
+    In.read(reinterpret_cast<char *>(&Type), sizeof(GraphType));
+    INDEX size = 0;
+    INDEX edges = 0;
+    In.read(reinterpret_cast<char *>(&size), sizeof(INDEX));
+    In.read(reinterpret_cast<char *>(&edges), sizeof(INDEX));
+    if (!In) {
+        throw std::runtime_error("Load: truncated header in " + path);
+    }
+    std::vector<std::pair<INDEX, INDEX>> edgeList;
+    edgeList.reserve(edges);
+    for (INDEX i = 0; i < edges; ++i) {
+        INDEX Src = 0;
+        INDEX Dst = 0;
+        In.read(reinterpret_cast<char *>(&Src), sizeof(INDEX));
+        In.read(reinterpret_cast<char *>(&Dst), sizeof(INDEX));
+        if (!In || Src >= size || Dst >= size) {
+            throw std::runtime_error("Load: invalid edge " + std::to_string(i) + " in " + path);
+        }
+        edgeList.emplace_back(Src, Dst);
+    }
+    bool Labeled = false;
+    In.read(reinterpret_cast<char *>(&Labeled), sizeof(bool));
+    Labels labels;
+    if (Labeled) {
+        labels.resize(size);
+        for (INDEX i = 0; i < size; ++i) {
+            In.read(reinterpret_cast<char *>(&labels[i]), sizeof(Label));
+        }
+        if (!In) {
+            throw std::runtime_error("Load: truncated labels in " + path);
+        }
+    }
+    this->Reset(0);
+    this->_name = Name;
+    this->AddNodes(size);
+    this->build_from_edge_list(edgeList, nullptr);
+    if (Labeled && options.withLabels) {
+        this->SetLabels(&labels);
+    }
+    this->graphType = Type;
+}
+
+inline void GraphStruct::build_from_edge_list(const std::vector<std::pair<INDEX, INDEX>>& edgeList,
+                                              const std::vector<std::vector<double>>* edgeFeatures) {
+    // Bulk build: normalise, sort once and drop duplicates, then fill the rows. The rows come out sorted
+    // (edges sorted by (source, destination) are appended in order), which replaces one sorted insertion
+    // per edge (O(sum deg^2) for unsorted input).
+    const bool directed = this->IsDirected();
+    std::vector<std::tuple<INDEX, INDEX, INDEX>> keyed; // (source, destination, position in edgeList)
+    keyed.reserve(edgeList.size());
+    for (INDEX i = 0; i < edgeList.size(); ++i) {
+        auto [u, v] = edgeList[i];
+        check_node(u, "Load");
+        check_node(v, "Load");
+        if (!directed && u > v) {
+            std::swap(u, v);
+        }
+        keyed.emplace_back(u, v, i);
+    }
+    std::sort(keyed.begin(), keyed.end()); // the first occurrence of a duplicate keeps its data
+    keyed.erase(std::unique(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) {
+        return std::get<0>(a) == std::get<0>(b) && std::get<1>(a) == std::get<1>(b);
+    }), keyed.end());
+    for (auto& row : this->_graph) {
+        row.clear();
+    }
+    std::fill(this->_degrees.begin(), this->_degrees.end(), 0);
+    for (const auto& [u, v, i] : keyed) {
+        this->_graph[u].push_back(v);
+        ++this->_degrees[u];
+        if (directed) {
+            ++this->_degrees[v];
+        } else if (u != v) {
+            this->_graph[v].push_back(u);
+            ++this->_degrees[v];
+        }
+    }
+    this->_edges = keyed.size();
+    this->maxDegree = 0;
+    for (const auto& row : this->_graph) {
+        this->maxDegree = std::max(this->maxDegree, static_cast<int>(row.size()));
+    }
+    static const std::vector<double> no_data;
+    for (const auto& [u, v, i] : keyed) {
+        this->set_loaded_edge_data(u, v, edgeFeatures != nullptr && i < edgeFeatures->size() ? (*edgeFeatures)[i] : no_data);
+    }
+    this->on_edges_rebuilt();
+    this->invalidate_derived();
+}
+
+inline void GraphStruct::load_text(const std::string& path, const LoadOptions& options) {
+    const LoadSave::TextEdgeList list = LoadSave::ReadTextEdgeList(path, options.format);
+    const LoadSave::NodeIdMap ids = LoadSave::MapNodeIds(list, options.relabeling);
+    this->Reset(0);
+    this->_name = std::filesystem::path(path).stem().string();
+    this->_path = std::filesystem::path(path).remove_filename().string();
+    this->set_loaded_edge_feature_names(list.featureNames);
+    this->AddNodes(ids.nodes);
+    std::vector<std::pair<INDEX, INDEX>> edgeList;
+    edgeList.reserve(list.edges.size());
+    for (const auto& [u, v] : list.edges) {
+        edgeList.emplace_back(ids.map(u, path), ids.map(v, path));
+    }
+    this->build_from_edge_list(edgeList, &list.features);
+    // new id -> original id (only stored when the ids were compacted)
+    for (INDEX i = 0; i < ids.newToOriginal.size(); ++i) {
+        this->IdsToOriginalIds[i] = ids.newToOriginal[i];
+    }
+    if (!options.withLabels || options.labelPath.empty()) {
+        return;
+    }
+    const std::string label_extension = std::filesystem::path(options.labelPath).extension().string();
+    Labels labels(this->nodes(), 0);
+    if (label_extension == ".vertexids") {
+        // line k lists the (original) ids of the nodes with label k; unlisted nodes get label 0
+        std::ifstream label_file(options.labelPath);
+        if (!label_file) {
+            throw std::runtime_error("Load: cannot open label file " + options.labelPath);
+        }
+        std::string line;
+        Label label = 0;
+        while (std::getline(label_file, line)) {
+            std::istringstream iss(line);
+            std::string token;
+            while (iss >> token) {
+                labels[ids.map(LoadSave::ParseIndex(token, options.labelPath), options.labelPath)] = label;
+            }
+            ++label;
+        }
+    } else if (label_extension == ".data") {
+        // node data table "# id name1 name2 ..."; the "label" column gives the labels
+        const LoadSave::NodeTable table = LoadSave::ReadNodeTable(options.labelPath);
+        std::vector<std::pair<NodeId, std::vector<double>>> rows;
+        rows.reserve(table.rows.size());
+        for (const auto& [id, values] : table.rows) {
+            rows.emplace_back(ids.map(id, options.labelPath), values);
+        }
+        this->set_loaded_node_data(table.names, rows);
+        const auto label_column = std::find(table.names.begin(), table.names.end(), "label");
+        if (label_column == table.names.end()) {
+            return;
+        }
+        const auto column = static_cast<std::size_t>(label_column - table.names.begin());
+        for (const auto& [node, values] : rows) {
+            labels[node] = column < values.size() ? static_cast<Label>(values[column]) : 0;
+        }
+    } else {
+        // "id label" lines keyed by the original id (they used to be assigned in file order)
+        const LoadSave::NodeTable table = LoadSave::ReadNodeTable(options.labelPath);
+        std::vector<bool> seen(this->nodes(), false);
+        INDEX count = 0;
+        for (const auto& [id, values] : table.rows) {
+            const NodeId node = ids.map(id, options.labelPath);
+            if (values.empty()) {
+                throw std::runtime_error("Load: missing label of node " + std::to_string(id) + " in " + options.labelPath);
+            }
+            labels[node] = static_cast<Label>(values[0]);
+            count += seen[node] ? 0 : 1;
+            seen[node] = true;
+        }
+        if (count != this->nodes()) {
+            throw std::runtime_error("Load: label file " + options.labelPath + " has labels for " + std::to_string(count) +
+                                     " of " + std::to_string(this->nodes()) + " nodes");
+        }
+    }
+    this->SetLabels(&labels);
 }
 
 inline void GraphStruct::SetName(const std::string &name) {
