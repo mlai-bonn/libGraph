@@ -423,27 +423,46 @@ struct GraphStruct{
         return this->nodes();
     }
 
+    /**
+     * Iterates over the neighbors of a node: in id order, or (with a generator) in a random order.
+     * The random order is a partial Fisher-Yates shuffle of a copy of the neighbor list, so every
+     * neighbor is returned exactly once and the adjacency list itself stays sorted.
+     */
     struct NeighborIterator{
         // Prefix increment
-        void operator++() { ++_idx;};
+        void operator++() { ++_idx; draw();};
         NodeId operator*() const {
             if (gen == nullptr) {
                 return _graph->neighbor(_nodeId, _idx);
             }
-            else{
-                return _graph->random_neighbor_in_range(_nodeId, _idx, *gen);
-            }
+            return _scratch[_idx];
         }
         friend bool operator== (const NeighborIterator& a, INDEX b) { return a._idx == b;};
         friend bool operator!= (const NeighborIterator& a, INDEX b) { return a._idx != b;};
+
+        // picks the neighbor at position _idx uniformly from the ones not returned yet
+        void draw() {
+            if (gen != nullptr && _idx < _scratch.size()) {
+                const INDEX r = std::uniform_int_distribution<INDEX>(_idx, _scratch.size() - 1)(*gen);
+                std::swap(_scratch[_idx], _scratch[r]);
+            }
+        }
 
         GraphStruct* _graph;
         std::mt19937_64* gen;
         NodeId _nodeId;
         INDEX _idx;
+        Nodes _scratch{}; // shuffled copy of the neighbor list (random order only)
     };
 
-    NeighborIterator beginN(NodeId nodeId, std::mt19937_64* gen = nullptr) { return NeighborIterator{this, gen, nodeId, 0}; }
+    NeighborIterator beginN(NodeId nodeId, std::mt19937_64* gen = nullptr) {
+        NeighborIterator it{this, gen, nodeId, 0};
+        if (gen != nullptr) {
+            it._scratch = this->get_neighbors(nodeId);
+            it.draw();
+        }
+        return it;
+    }
     [[nodiscard]] INDEX endN(NodeId nodeId, int maxIdx = -1) const   {
         if (maxIdx == -1) {
             return this->degree(nodeId);
@@ -1026,15 +1045,20 @@ inline bool GraphStruct::has_neighbor_label(NodeId nodeId, Label label) {
     return false;
 }
 
-/// Get random neighbor of a node in a specific range (changes the order of the nodes)
+/// Get a random neighbor among the neighbors at positions minIdx ... degree-1
 /// \param nodeId
 /// \param minIdx
 /// \param gen
 /// \return
 inline NodeId GraphStruct::random_neighbor_in_range(NodeId nodeId, INDEX minIdx, std::mt19937_64& gen) {
-    INDEX randIdx = std::uniform_int_distribution<INDEX>(minIdx, this->degree(nodeId) - 1)(gen);
-    std::swap(this->neighbors(nodeId)[randIdx], this->neighbors(nodeId)[0]);
-    return this->neighbors(nodeId)[0];
+    // uniform among the neighbors at positions minIdx ... degree-1; the adjacency list is not modified
+    // (it used to be permuted in place, which broke the sorted rows that IsEdge relies on)
+    const Nodes& neighbors = this->get_neighbors(nodeId);
+    if (minIdx >= neighbors.size()) {
+        throw std::out_of_range("random_neighbor_in_range: node " + std::to_string(nodeId) + " has no neighbor at position " +
+                                std::to_string(minIdx) + " or above");
+    }
+    return neighbors[std::uniform_int_distribution<INDEX>(minIdx, neighbors.size() - 1)(gen)];
 }
 
 /// Construct _graph from path (optionally with node labels)

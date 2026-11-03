@@ -251,3 +251,26 @@ TEST(CoreEdges, DataGraphDuplicateKeepsDataAndHonoursCheckFlag) {
     g.RelabelEdge(0, 0, std::vector<double>{9.0});
     EXPECT_THROW(g.GetEdgeData(EDGE{0, 0}), std::out_of_range);
 }
+
+// ---------------------------------------------------------------- P-26: random neighbor order
+
+TEST(CoreNeighbors, RandomNeighborOrderIsAPermutationAndKeepsRowsSorted) {
+    const GraphStruct star = SimplePatterns::StarGraph(6); // node 0 with 5 leaves
+    for (int seed = 0; seed < 200; ++seed) {
+        GraphStruct g = star;
+        std::mt19937_64 gen(seed);
+        std::vector<NodeId> seen;
+        for (auto it = g.beginN(0, &gen); it != g.endN(0); ++it) {
+            seen.push_back(*it);
+        }
+        std::sort(seen.begin(), seen.end());
+        // used to return duplicates and skip neighbours (196 of 200 seeds)
+        ASSERT_EQ(seen, Nodes({1, 2, 3, 4, 5})) << "seed " << seed;
+        ASSERT_EQ(g.get_neighbors(0), Nodes({1, 2, 3, 4, 5}));
+        ASSERT_TRUE(g.IsEdge(0, 5));
+    }
+    GraphStruct isolated("i", (INDEX) 1);
+    std::mt19937_64 gen(0);
+    EXPECT_THROW(isolated.random_neighbor_in_range(0, 0, gen), std::out_of_range); // degree 0 used to underflow
+    EXPECT_EQ(isolated.beginN(0, &gen), isolated.endN(0));
+}
