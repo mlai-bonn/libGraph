@@ -195,6 +195,7 @@ inline void LoadSave::LoadGraphsFromPath(const std::string& graphPath, const std
         }
         return true;
     };
+    graphs.reserve(graphs.size() + files.size());
     for (const auto& file : files) {
         const std::string ext = file.extension().string();
         if (ext == ".bgf" || ext == ".bgfs") {

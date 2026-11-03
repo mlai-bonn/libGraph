@@ -17,10 +17,7 @@ struct UDataGraph : GraphStruct{
      * Default constructor
      */
     UDataGraph();
-    /**
-     * Default destructor
-     */
-    ~UDataGraph() override = default;
+    // no user-declared destructor: it would suppress the implicit moves (K2)
 
     /**
      *

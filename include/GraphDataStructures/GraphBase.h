@@ -63,6 +63,13 @@ struct GraphStruct{
      */
     virtual ~GraphStruct() = default;
 
+    // Rule of five (P-25): the user-declared destructor suppressed the implicit moves, so every "move"
+    // of a graph was a deep copy. A moved-from graph may only be assigned to or destroyed.
+    GraphStruct(const GraphStruct&) = default;
+    GraphStruct(GraphStruct&&) noexcept = default;
+    GraphStruct& operator=(const GraphStruct&) = default;
+    GraphStruct& operator=(GraphStruct&&) noexcept = default;
+
     /**
      * Constructor for creating a graph with the given name
      * @param name name of the graph

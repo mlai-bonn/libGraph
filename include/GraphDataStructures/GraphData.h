@@ -441,6 +441,7 @@ GraphData<T>::add(const std::string &graphPath, const std::string &labelPath, co
 /// \param graphs
 template<typename T>
 inline void GraphData<T>::add(const std::vector<T> &graphs) {
+    this->graphData.reserve(this->graphData.size() + graphs.size());
     this->graphData.insert(this->graphData.end(), graphs.begin(), graphs.end());
 }
 

@@ -11,10 +11,7 @@ struct DDataGraph : DGraphStruct{
      * Default constructor
      */
     DDataGraph();
-    /**
-     * Default destructor
-     */
-    ~DDataGraph() override = default;
+    // no user-declared destructor: it would suppress the implicit moves (K2)
 
     /**
      *

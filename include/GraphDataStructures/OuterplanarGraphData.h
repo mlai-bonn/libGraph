@@ -151,8 +151,6 @@ inline void OuterplanarComponent::getInnerFaces() {
 
 }
 
-inline BBTree::~BBTree() {
-}
 
 
 

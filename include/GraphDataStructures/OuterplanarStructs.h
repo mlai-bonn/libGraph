@@ -32,7 +32,7 @@ struct NodeOrComponent{
 };
 
 struct BBTree{
-    ~BBTree();
+    // no user-declared destructor: it would make BBTree (and OuterplanarGraphData) copy-only (K2)
     GraphStruct tree = GraphStruct();
     std::unordered_map<NodeId, std::vector<NodeId>> nodeToBBNodes;
     std::unordered_map<NodeId, NodeOrComponent> BBNodesToNodeOrComponent;

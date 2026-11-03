@@ -9,6 +9,8 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <gtest/gtest.h>
@@ -674,4 +676,53 @@ TEST(CoreRequests, GmlLabelsAreKeyedByNodeId) {
     // the edge label used to be written as a node label, with a running counter instead of the id
     EXPECT_EQ(text, "7 3\n2 5\n");
     EXPECT_THROW(labels_from_gml(out + "missing.gml", out + "x.labels"), std::runtime_error);
+}
+
+// ---------------------------------------------------------------- P-25: move semantics
+
+// every graph type is nothrow-movable (the user-declared destructors used to make them copy-only)
+static_assert(std::is_nothrow_move_constructible_v<GraphStruct> && std::is_nothrow_move_assignable_v<GraphStruct>);
+static_assert(std::is_nothrow_move_constructible_v<DGraphStruct> && std::is_nothrow_move_assignable_v<DGraphStruct>);
+static_assert(std::is_nothrow_move_constructible_v<UDataGraph> && std::is_nothrow_move_assignable_v<UDataGraph>);
+static_assert(std::is_nothrow_move_constructible_v<DDataGraph> && std::is_nothrow_move_assignable_v<DDataGraph>);
+static_assert(std::is_nothrow_move_constructible_v<GraphExtended> && std::is_nothrow_move_assignable_v<GraphExtended>);
+static_assert(std::is_nothrow_move_constructible_v<OuterplanarGraphData> && std::is_nothrow_move_assignable_v<OuterplanarGraphData>);
+static_assert(std::is_nothrow_move_constructible_v<BBTree> && std::is_nothrow_move_assignable_v<BBTree>);
+static_assert(std::is_copy_constructible_v<GraphStruct> && std::is_copy_assignable_v<UDataGraph>);
+
+TEST(CoreMoves, MovingAGraphTransfersItsStorage) {
+    UDataGraph g("g", (INDEX) 3);
+    g.AddEdge(0, 1, std::vector<double>{2.0});
+    const auto* row = g.get_neighbors(0).data();
+    UDataGraph moved(std::move(g));
+    EXPECT_EQ(moved.get_neighbors(0).data(), row); // no deep copy (it used to copy)
+    EXPECT_EQ(moved.GetEdgeData(EDGE{1, 0}), std::vector<double>({2.0}));
+    GraphData<UDataGraph> data;
+    UDataGraph other = SimplePatterns::Circle<UDataGraph>(5);
+    const auto* other_row = other.get_neighbors(2).data();
+    data.add(std::move(other));
+    EXPECT_EQ(data.graphData[0].get_neighbors(2).data(), other_row);
+    // a moved-from graph can be assigned to again
+    other = SimplePatterns::Circle<UDataGraph>(3);
+    EXPECT_EQ(other.edges(), 3);
+}
+
+TEST(CoreMoves, GraphDataSortOrderIsUnchanged) {
+    // the order std::sort produces for equal sizes is persisted (GED graph ids, K12); this golden order
+    // was recorded before the moves were added and must not change (stable_sort would change it)
+    const std::string out = libgraph_test::OutDir("CoreMoves_SortOrder");
+    GraphData<GraphStruct> data;
+    for (int i = 0; i < 40; ++i) {
+        GraphStruct g = SimplePatterns::Circle(3 + (i * 7) % 4);
+        g.SetName("g" + std::to_string(i));
+        data.add(g);
+    }
+    data.Save({.graphPath = out, .Name = "order", .Format = GraphFormat::BGF});
+    const GraphData<GraphStruct> loaded(GraphFormat::BGF, out + "order.bgf", "", true);
+    std::string order;
+    for (const auto& g : loaded.graphData) {
+        order += g.GetName() + ",";
+    }
+    EXPECT_EQ(order, "g0,g36,g4,g32,g28,g8,g24,g12,g20,g16,g39,g35,g31,g27,g23,g19,g15,g7,g3,g11,g10,g6,g30,g34,g26,g2,"
+                     "g22,g38,g14,g18,g1,g37,g33,g5,g29,g9,g25,g21,g13,g17,");
 }
