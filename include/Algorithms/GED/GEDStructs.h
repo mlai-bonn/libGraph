@@ -5,6 +5,7 @@
 #ifndef GED_STRUCTS_H
 #define GED_STRUCTS_H
 #include <iosfwd>
+#include <list>
 #include <stdexcept>
 #include <unordered_set>
 

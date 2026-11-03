@@ -6,6 +6,11 @@
 #define CLOSURES_OUTERPLANARSUBGRAPHDFS_H
 
 
+#include <algorithm>
+#include <iostream>
+#include <numeric>
+#include <random>
+#include <vector>
 #include "OuterplanarSubgraph.h"
 
 enum class Side {

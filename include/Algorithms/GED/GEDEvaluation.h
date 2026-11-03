@@ -4,8 +4,13 @@
 
 #ifndef GED_EVALUATION_H
 #define GED_EVALUATION_H
+#include <algorithm>
+#include <numeric>
+#include <random>
+#include <set>
+#include <string>
 #include <utility>
-#include <boost/graph/filtered_graph.hpp>
+#include <vector>
 
 #include "GEDStructs.h"
 #include "typedefs.h"

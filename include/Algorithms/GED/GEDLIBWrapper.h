@@ -2,15 +2,20 @@
 // Created by florian on 09.09.25.
 //
 
+// For the following code GEDLIB has to be included and GEDLIB must be defined (e.g. -DGEDLIB).
+// The GEDLIB check sits outside the include guard: if this header is first included without
+// GEDLIB, a later include with GEDLIB defined still gets the wrapper. Without GEDLIB the header
+// is intentionally empty (no #error, so the GED umbrella stays usable without GEDLIB).
+#ifdef GEDLIB
 #ifndef GED_LIB_WRAPPER_H
 #define GED_LIB_WRAPPER_H
 
-// For the following code GEDLIB has to be included and #define GEDLIB must be set in the main file
-#ifdef GEDLIB
+#include <numeric>
+#include <string>
+#include <vector>
 #include "GEDFunctions.h"
 #include "GEDEvaluation.h"
 #include "src/env/ged_env.hpp"
-#include <numeric>
 
 // description of the wrapper functions
 
@@ -132,10 +137,23 @@ GEDEvaluation<T> ComputeGEDResult(const ged::GEDEnv<ged::LabelID, ged::LabelID, 
     return result;
 }
 
+/* True for the exact GUROBI-based methods F1 and F2. GEDLIB only declares them when GUROBI is
+ * defined, so the check is done here at namespace scope (no #ifdef inside the inline bodies).
+ */
+#ifdef GUROBI
+inline bool IsExactGurobiMethod(ged::Options::GEDMethod method) {
+    return method == ged::Options::GEDMethod::F1 || method == ged::Options::GEDMethod::F2;
+}
+#else
+inline bool IsExactGurobiMethod(ged::Options::GEDMethod) {
+    return false;
+}
+#endif
+
 template<typename T>
 bool CheckResultValidity(GEDEvaluation<T>& result, ged::Options::GEDMethod method) {
     // if exact method F1 or F2 is used and the lower bound is not equal to the upper bound, then the time limit was reached and the result is invalid
-    if (method == ged::Options::GEDMethod::F1 || method == ged::Options::GEDMethod::F2) {
+    if (IsExactGurobiMethod(method)) {
         if (result.lower_bound != result.upper_bound) {
             //std::cout << "Time limit reached for graphs " << i << " and " << j << ". Skipping." << std::endl;
             result.valid = false;
@@ -348,6 +366,6 @@ ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
 
 
 
-#endif
-
 #endif //GED_LIB_WRAPPER_H
+
+#endif // GEDLIB

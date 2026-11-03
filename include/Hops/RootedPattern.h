@@ -5,8 +5,14 @@
 #ifndef HOPS_ROOTEDPATTERN_H
 #define HOPS_ROOTEDPATTERN_H
 
-#include <vector>
+#include <limits>
 #include <map>
+#include <unordered_set>
+#include <utility>
+#include <vector>
+#include "typedefs.h"
+#include "GraphFunctions.h"
+#include "GraphDataStructures/GraphDirectedBase.h"
 
 class RootedPattern {
 public:

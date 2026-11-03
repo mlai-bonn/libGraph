@@ -10,15 +10,45 @@
 #include <vector>
 #include <set>
 #include <string>
-#include "Evaluation.h"
-#include "RootedPattern.h"
-#include "HopsParameters.h"
-#include <omp.h>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
+#include <iostream>
+#include <limits>
 #include <list>
+#include <numeric>
+#include <random>
+#include <stdexcept>
 #include <unordered_set>
-#include "../io/FileEvaluation.h"
 #include "GraphDataStructures/GraphBase.h"
 #include "GraphDataStructures/GraphDirectedBase.h"
+#include "GraphDataStructures/GraphData.h"
+#include "GraphFunctions.h"
+#include "HopsParameters.h"
+#include "RootedPattern.h"
+#include "Evaluation.h"
+#include "../io/FileEvaluation.h"
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+// Thin wrappers so Hops builds (single-threaded) without OpenMP. The #ifdef lives
+// here at namespace scope and not inside the inline Hops bodies (no #ifdef inside inline bodies).
+namespace hops_detail {
+#ifdef _OPENMP
+    inline int max_threads() { return omp_get_max_threads(); }
+    /// Sets the OpenMP thread count and returns the number of threads that will run.
+    inline int set_num_threads(int n) { omp_set_num_threads(n); return n; }
+    inline int thread_num() { return omp_get_thread_num(); }
+#else
+    inline int max_threads() { return 1; }
+    /// Without OpenMP the parallel regions run once, so the effective thread count is 1.
+    inline int set_num_threads(int) { return 1; }
+    inline int thread_num() { return 0; }
+#endif
+}
 
 
 class Hops {
@@ -324,9 +354,9 @@ inline LABEL_TYPE Hops::PatternPreprocessing(const DGraphStruct & spanTree, int 
 inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParameters) {
     this->runParameters = rParameters;
     if (this->runParameters.thread_num == -1){
-        this->runParameters.thread_num = omp_get_max_threads();
+        this->runParameters.thread_num = hops_detail::max_threads();
     }
-    omp_set_num_threads(this->runParameters.thread_num);
+    this->runParameters.thread_num = hops_detail::set_num_threads(this->runParameters.thread_num);
     auto start = std::chrono::high_resolution_clock::now();
     this->currentPattern = &pattern;
 
@@ -415,7 +445,7 @@ void Hops::FastRun(long double accumulatedMean, long double accumulatedStd,
     ////run the estimation in parallel mode
 #pragma omp parallel default(none) firstprivate(runProps, approximatedGED, nodeMean, nodeStd, Id) shared(estimations, snapShotEstimation, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations)
     {
-        int thread_num = omp_get_thread_num();
+        int thread_num = hops_detail::thread_num();
         runProps.runAlgorithm = true;
         runProps.currentTime = std::chrono::high_resolution_clock::now();
         runProps.lastSnapShotTime = std::chrono::high_resolution_clock::now() - std::chrono::hours(1);
@@ -567,7 +597,7 @@ void Hops::RandomRun(long double accumulatedMean, long double accumulatedStd,
     ////run the estimation in parallel mode
 #pragma omp parallel default(none) firstprivate(start, runProps, approximatedGED, nodeMean, nodeStd, Id) shared(snapshot_times, estimations, snapShotEstimation, snapShotIterations, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations)
     {
-        int thread_num = omp_get_thread_num();
+        int thread_num = hops_detail::thread_num();
         runProps.runAlgorithm = true;
         runProps.currentTime = std::chrono::high_resolution_clock::now();
         runProps.lastSnapShotTime = std::chrono::high_resolution_clock::now() - std::chrono::hours(1);
@@ -580,7 +610,7 @@ void Hops::RandomRun(long double accumulatedMean, long double accumulatedStd,
         runProps.currentTime = std::chrono::high_resolution_clock::now();
 
         // get thread id
-        auto threadId = omp_get_thread_num();
+        auto threadId = hops_detail::thread_num();
         runProps.gen.seed(runProps.seed + threadId);
         while (runProps.current_iteration_step < runParameters.runtime.size()) {
             //get estimation of one embedding

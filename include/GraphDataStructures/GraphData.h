@@ -5,7 +5,21 @@
 #ifndef GRAPH_DATA_H
 #define GRAPH_DATA_H
 
+#include <algorithm>
+#include <cctype>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include "GraphStructs.h"
+#include "GraphBase.h"
+#include "LoadSave.h"
 
 enum class GraphFormat;
 

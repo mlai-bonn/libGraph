@@ -6,6 +6,9 @@
 #define GRAPH_STRUCTS_H
 
 #include "typedefs.h"
+#include <algorithm>
+#include <functional>
+#include <string>
 #include <iostream>
 
 /**

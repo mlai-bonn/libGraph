@@ -5,6 +5,12 @@
 #ifndef GRAPHUNDIRECTEDFEATUREBASE
 #define GRAPHUNDIRECTEDFEATUREBASE
 
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <vector>
+#include "GraphBase.h"
+
 struct UDataGraph : GraphStruct{
     /**
      * Default constructor

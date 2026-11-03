@@ -5,8 +5,21 @@
 #ifndef LIBGRAPH_GRAPHALGORITHMS_H
 #define LIBGRAPH_GRAPHALGORITHMS_H
 
+#include <algorithm>
+#include <iostream>
+#include <queue>
+#include <random>
 #include <stack>
+#include <stdexcept>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 #include "GraphDataStructures/GraphStructs.h"
+#include "GraphDataStructures/GraphBase.h"
+#include "GraphDataStructures/GraphExtended.h"
+#include "GraphDataStructures/OuterplanarStructs.h"
+#include "GraphFunctions.h"
 
 class GraphAlgorithms {
 public:

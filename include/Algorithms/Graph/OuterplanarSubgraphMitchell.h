@@ -5,6 +5,17 @@
 #ifndef GOOGLE_TESTS_OUTERPLANARSUBGRAPHMITCHELL_H
 #define GOOGLE_TESTS_OUTERPLANARSUBGRAPHMITCHELL_H
 
+#include <iostream>
+#include <list>
+#include <random>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "GraphFunctions.h"
+#include "Algorithms/Graph/GraphAlgorithms.h"
+#include "Algorithms/Graph/OuterplanarSubgraph.h"
+#include "Algorithms/Graph/SpanningTrees.h"
+
 struct AlgorithmEdge{
 public:
     AlgorithmEdge() = default;

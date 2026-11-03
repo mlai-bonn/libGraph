@@ -5,6 +5,8 @@
 #ifndef EXAMPLE_GRAPHS_H
 #define EXAMPLE_GRAPHS_H
 
+#include "GraphBase.h"
+
 
 
 GraphStruct Bi_Conn_Wiki_Graph();

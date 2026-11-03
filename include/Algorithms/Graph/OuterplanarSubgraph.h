@@ -5,6 +5,17 @@
 #ifndef CLOSURES_OUTERPLANARSUBGRAPH_H
 #define CLOSURES_OUTERPLANARSUBGRAPH_H
 
+#include <algorithm>
+#include <filesystem>
+#include <limits>
+#include <random>
+#include <string>
+#include <vector>
+#include "GraphDataStructures/GraphBase.h"
+#include "GraphDataStructures/OuterplanarGraphData.h"
+#include "Algorithms/Graph/GraphAlgorithms.h"
+#include "io/StaticFunctions.h"
+
 
 
 class OuterplanarSubgraph {

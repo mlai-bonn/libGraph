@@ -7,9 +7,18 @@
 #ifndef LIBGRAPH_TREEEMBEDDING_H
 #define LIBGRAPH_TREEEMBEDDING_H
 
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <random>
+#include <string>
+#include <utility>
+#include <vector>
 #include "Layering.h"
 #include "../Graph/GraphAlgorithms.h"
 #include "Algorithms/Graph/SpanningTrees.h"
+#include "io/FileEvaluation.h"
 
 enum class ApproximationType{
     RANDOM_SPANNING_TREES,

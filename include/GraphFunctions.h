@@ -6,6 +6,9 @@
 #define HOPS_GRAPHFUNCTIONS_H
 
 #include <random>
+#include <algorithm>
+#include <set>
+#include <vector>
 #include <unordered_map>
 #include <unordered_set>
 #include <deque>

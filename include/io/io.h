@@ -1,10 +1,14 @@
-#include <vector>
-#include <fstream>
-#include <sstream>
-#include <ostream>
-
 #ifndef IO_IO_H
 #define IO_IO_H
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <ostream>
+#include <sstream>
+#include <string>
+#include <vector>
+
 template <typename T>
 class DataIO{
 public:

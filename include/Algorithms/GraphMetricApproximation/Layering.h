@@ -5,6 +5,13 @@
 #ifndef TESTGRAPHLIB_LAYERING_H
 #define TESTGRAPHLIB_LAYERING_H
 
+#include <deque>
+#include <random>
+#include <utility>
+#include <vector>
+#include "GraphDataStructures/GraphBase.h"
+#include "GraphFunctions.h"
+
 struct LayeringCluster {
     std::vector<std::vector<NodeId>> clusters;
 };

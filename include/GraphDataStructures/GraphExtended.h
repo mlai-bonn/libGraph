@@ -5,6 +5,11 @@
 #ifndef GRAPH_EXTENDED_H
 #define GRAPH_EXTENDED_H
 
+#include <algorithm>
+#include <string>
+#include <vector>
+#include "GraphBase.h"
+
 /**
  * @brief Extended GraphBase class
  * @details This class is used to extend the GraphBase class with additional functionality, it stores visited and distance vectors for faster graph search algorithms. User this class if you do multiple BFS or DFS searches on the same graph.

@@ -12,6 +12,10 @@
 #include <fstream>
 #include <filesystem>
 #include <map>
+#include <cmath>
+#include <ctime>
+#include <string>
+#include "GraphDataStructures/GraphBase.h"
 #include "HopsParameters.h"
 #include "../GraphStaticFunctions.h"
 #include "../io/StaticFunctions.h"

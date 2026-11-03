@@ -6,7 +6,19 @@
 #define TESTGRAPHLIB_SPANNINGTREES_H
 
 
+#include <algorithm>
+#include <deque>
+#include <filesystem>
+#include <limits>
+#include <numeric>
+#include <queue>
+#include <random>
 #include <stack>
+#include <string>
+#include <utility>
+#include <vector>
+#include "GraphDataStructures/GraphBase.h"
+#include "GraphDataStructures/GraphExtended.h"
 
 /**
  * @brief Generates a breadth first search spanning tree of the given _graph.

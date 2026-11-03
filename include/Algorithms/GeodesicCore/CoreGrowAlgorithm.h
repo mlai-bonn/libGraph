@@ -5,6 +5,15 @@
 #ifndef GCOREAPPROXIMATION_COREGROWALGORITHM_H
 #define GCOREAPPROXIMATION_COREGROWALGORITHM_H
 
+#include <chrono>
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+#include "Closures/GraphClosures.h"
+#include "io/FileEvaluation.h"
+
 
 /**
  * Input parameters for the core grow algorithm introduced by Marc and Subelj in their paper "Convexity in Complex Networks" (2016)

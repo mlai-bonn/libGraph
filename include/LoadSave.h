@@ -6,6 +6,10 @@
 #define LOADSAVE_H
 
 #include <fstream>
+#include <algorithm>
+#include <filesystem>
+#include <iostream>
+#include <vector>
 #include <string>
 #include <set>
 #include <unordered_map>

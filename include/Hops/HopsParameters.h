@@ -5,9 +5,12 @@
 #ifndef HOPS_HOPSPARAMETERS_H
 #define HOPS_HOPSPARAMETERS_H
 
-#include "string"
-#include "vector"
-#include "set"
+#include <set>
+#include <string>
+#include <vector>
+#include "typedefs.h"
+#include "GraphDataStructures/GraphDirectedBase.h"
+#include "GraphDataStructures/GraphData.h"
 
 enum class TestType{
     NONE,

@@ -14,6 +14,16 @@
 #include "iostream"
 #include <random>
 #include <filesystem>
+#include <cmath>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "typedefs.h"
 
 class GraphParams;
 

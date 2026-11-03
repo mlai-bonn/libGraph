@@ -6,6 +6,9 @@
 #define GOOGLE_TESTS_OUTERPLANARSTRUCTS_H
 
 #include <map>
+#include <unordered_map>
+#include <vector>
+#include "GraphBase.h"
 
 struct OuterplanarComponent{
     std::vector<GraphStruct> faces;
