@@ -24,7 +24,7 @@ public:
     explicit GraphExtended(const GraphStruct& graph);
 
     // read from path
-    explicit GraphExtended(const std::string& path);
+    explicit GraphExtended(const std::filesystem::path& path, const LoadOptions& options = {});
 
     void ResetSearchInformation();
 public:
@@ -56,7 +56,7 @@ inline void GraphExtended::ResetSearchInformation() {
     this->_distances.assign(this->nodes(), static_cast<NodeId>(-1));
 }
 
-inline GraphExtended::GraphExtended(const std::string &path)  : GraphStruct(path) {
+inline GraphExtended::GraphExtended(const std::filesystem::path &path, const LoadOptions& options)  : GraphStruct(path, options) {
 
         _visited_id = 0;
         _visited = std::vector<NodeId>(this->nodes(), 0);

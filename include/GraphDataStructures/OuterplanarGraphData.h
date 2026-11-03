@@ -13,7 +13,7 @@
 class OuterplanarGraphData : public GraphStruct {
 public:
     OuterplanarGraphData() : GraphStruct(){};
-    explicit OuterplanarGraphData(const std::string & path) : GraphStruct(path){
+    explicit OuterplanarGraphData(const std::filesystem::path & path, const LoadOptions& options = {}) : GraphStruct(path, options){
         nodeToComponents = std::vector<std::vector<int>>(this->nodes());
         maxCompSize = std::vector<int>(this->nodes(), 0);
         set();

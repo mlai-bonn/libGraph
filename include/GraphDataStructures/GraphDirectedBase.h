@@ -10,7 +10,7 @@
 struct DGraphStruct : public GraphStruct {
     //Constructors
     DGraphStruct()= default;
-    explicit DGraphStruct(const std::string & graphPath, bool relabeling = true, bool withLabels = false, const std::string& labelPath = "");
+    explicit DGraphStruct(const std::filesystem::path& graphPath, const LoadOptions& options = {});
     explicit DGraphStruct(GraphStruct& graph);
     explicit DGraphStruct(const std::string& name, INDEX size);
     explicit DGraphStruct(const std::string&name, INDEX size, const Labels& labels);
@@ -18,7 +18,9 @@ struct DGraphStruct : public GraphStruct {
 
 
     //Load and save
-    void Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format = "");
+    using GraphStruct::Load;
+    void Load(const std::string &graphPath, const LoadOptions& options) override;
+    bool IsDirected() const override { return true; }
     void Save(const SaveParams& saveParams) override;
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
@@ -26,15 +28,11 @@ struct DGraphStruct : public GraphStruct {
 
     // Graph manipulation (functions that change the underlying graph data)
     // change behaviour of adding edges because of directedness
-    // Edges
-    bool AddEdge(NodeId source, NodeId destination) override;
-    bool AddEdge(const std::pair<NodeId, NodeId>& edge) override;
-
-    bool AddEdge(NodeId source, NodeId destination, bool check_existence) override;
-    bool AddEdge(const std::pair<NodeId, NodeId>& edge, bool check_existence) override;
-
+    // Edges (the other AddEdge/RemoveEdge overloads of GraphStruct forward to these two)
+    using GraphStruct::AddEdge;
+    using GraphStruct::RemoveEdge;
+    bool AddEdge(NodeId source, NodeId destination, CheckExistence check_existence) override;
     bool RemoveEdge(NodeId source, NodeId destination) override;
-    bool RemoveEdge(const std::pair<NodeId, NodeId>& edge) override;
 
 
     void ReadNodeFeatures(double value, INDEX pos, const std::string& nodeFeatureName) override;
@@ -42,6 +40,7 @@ struct DGraphStruct : public GraphStruct {
     void Reset(INDEX size) override;
 
 
+    using GraphStruct::IsEdge;
     bool IsEdge(NodeId source, NodeId destination) const override;
     bool edge(NodeId source, NodeId destination, bool directed) const;
     static DGraphStruct GetBFSTree(const GraphStruct& graph, NodeId rootNodeId);
@@ -49,7 +48,7 @@ struct DGraphStruct : public GraphStruct {
     INDEX in_degree(NodeId node);
 
     bool operator==(const DGraphStruct &rhs) const {
-        if ((GraphStruct) *this != (GraphStruct) rhs){
+        if (static_cast<const GraphStruct&>(*this) != static_cast<const GraphStruct&>(rhs)){
             return false;
         }
         if (_in_degrees != rhs._in_degrees){
@@ -102,8 +101,9 @@ inline DGraphStruct::DGraphStruct(const std::string& name, const INDEX size, con
 /// \param relabeling
 /// \param withLabels
 /// \param labelPath
-inline DGraphStruct::DGraphStruct(const std::string & graphPath, bool relabeling, bool withLabels, const std::string& labelPath){
-    GraphStruct::Load(graphPath, relabeling, withLabels, labelPath);
+inline DGraphStruct::DGraphStruct(const std::filesystem::path & graphPath, const LoadOptions& options){
+    // used to call GraphStruct::Load, which stored every arc in both directions (C2-11)
+    DGraphStruct::Load(graphPath.string(), options);
 }
 
 inline INDEX DGraphStruct::out_degree(NodeId node) {
@@ -117,7 +117,7 @@ inline INDEX DGraphStruct::out_degree(NodeId node) {
 /// \param destination
 /// \param check_existence
 /// \return
-inline bool DGraphStruct::AddEdge(const NodeId source, NodeId destination, const bool check_existence) {
+inline bool DGraphStruct::AddEdge(const NodeId source, NodeId destination, const CheckExistence check_existence) {
     check_node(source, "AddEdge");
     check_node(destination, "AddEdge");
     if (check_existence && IsEdge(source, destination)) {
@@ -133,10 +133,6 @@ inline bool DGraphStruct::AddEdge(const NodeId source, NodeId destination, const
     this->maxDegree = std::max(this->maxDegree, static_cast<int>(std::max(this->degree(source), this->degree(destination))));
     this->invalidate_derived();
     return true;
-}
-
-inline bool DGraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const bool check_existence) {
-    return DGraphStruct::AddEdge(edge.first, edge.second, check_existence);
 }
 
 inline bool DGraphStruct::RemoveEdge(const NodeId source, const NodeId destination) {
@@ -155,10 +151,6 @@ inline bool DGraphStruct::RemoveEdge(const NodeId source, const NodeId destinati
     --this->_edges;
     this->invalidate_derived();
     return true;
-}
-
-inline bool DGraphStruct::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
-    return DGraphStruct::RemoveEdge(edge.first, edge.second);
 }
 
 /// Check if edge in directed _graph exists
@@ -216,161 +208,61 @@ inline DGraphStruct DGraphStruct::GetBFSTree(const GraphStruct &graph, const Nod
     return BFSTree;
 }
 
-inline void DGraphStruct::Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format) {
-    if (std::filesystem::is_regular_file(graphPath)) {
-        int Version = 1;
-        int graphId = 0;
-        std::string extension = std::filesystem::path(graphPath).extension().string();
-        if (extension == ".bgf" || extension == ".bgfs"){
-            GraphStruct::Load(graphPath,relabeling,withLabels,labelPath);
+inline void DGraphStruct::Load(const std::string &graphPath, const LoadOptions& options) {
+    const std::string extension = std::filesystem::path(graphPath).extension().string();
+    if (!std::filesystem::is_regular_file(graphPath) || extension != ".bin") {
+        // .bgf/.bgfs and the text formats: the base loader adds every arc through the virtual AddEdge,
+        // which is the directed one here
+        GraphStruct::Load(graphPath, options);
+        return;
+    }
+    std::ifstream In(graphPath, std::ios::in | std::ios::binary);
+    if (!In) {
+        throw std::runtime_error("Load: cannot open " + graphPath);
+    }
+    this->_path = std::filesystem::path(graphPath).remove_filename().string();
+    unsigned int stringLength = 0;
+    In.read(reinterpret_cast<char *>(&stringLength), sizeof(stringLength));
+    std::string Name(stringLength, '\0');
+    In.read(Name.data(), stringLength);
+    GraphType Type = GraphType::GENERAL;
+    In.read(reinterpret_cast<char *>(&Type), sizeof(GraphType));
+    INDEX size = 0;
+    INDEX arcs = 0;
+    In.read(reinterpret_cast<char *>(&size), sizeof(INDEX));
+    In.read(reinterpret_cast<char *>(&arcs), sizeof(INDEX));
+    if (!In) {
+        throw std::runtime_error("Load: truncated header in " + graphPath);
+    }
+    this->Reset(0);
+    this->_name = Name;
+    this->AddNodes(size);
+    for (INDEX i = 0; i < arcs; ++i) {
+        INDEX Src = 0;
+        INDEX Dst = 0;
+        In.read(reinterpret_cast<char *>(&Src), sizeof(INDEX));
+        In.read(reinterpret_cast<char *>(&Dst), sizeof(INDEX));
+        if (!In || Src >= size || Dst >= size) {
+            throw std::runtime_error("Load: invalid arc " + std::to_string(i) + " in " + graphPath);
         }
-        else if (extension == ".bin") {
-            std::ifstream In(graphPath, std::ios::in | std::ios::binary);
-            std::string Name;
-            unsigned int stringLength;
-            In.read((char *) (&stringLength), sizeof(stringLength));
-            Name.resize(stringLength);
-            In.read((char *) Name.c_str(), stringLength);
-            this->_name = Name;
-            In.read((char *) (&this->graphType), sizeof(GraphType));
-            In.read((char *) (&this->_nodes), sizeof(INDEX));
-            In.read((char *) (&this->_edges), sizeof(INDEX));
-            this->_in_degrees.resize(this->nodes());
-            this->_out_degrees.resize(this->nodes());
-            for (INDEX i = 0; i < nodes(); ++i) {
-                this->_graph.emplace_back();
-            }
-            for (INDEX i = 0; i < edges(); ++i) {
-                INDEX Src = 0;
-                INDEX Dst = 0;
-                In.read((char *) (&Src), sizeof(INDEX));
-                In.read((char *) (&Dst), sizeof(INDEX));
-                if (this->_graph.size() > std::max(Src, Dst)) {
-                    this->_graph[Src].emplace_back(Dst);
-                    this->_graph[Dst].emplace_back(Src);
-                    ++this->_out_degrees[Src];
-                    ++this->_in_degrees[Dst];
-                }
-                else{
-                    INDEX x = std::max(Src, Dst);
-                }
-            }
-            this->_degrees = std::vector<INDEX>(nodes(), 0);
-            INDEX Id = 0;
-            for (auto const &graphNode: this->_graph) {
-                this->_degrees[Id] = (INDEX) graphNode.size();
-                if (this->_degrees[Id] > this->maxDegree) {
-                    this->maxDegree = static_cast<int>(this->_degrees[Id]);
-                }
-                ++Id;
-            }
-            bool Labeled;
-            In.read((char *) (&Labeled), sizeof(bool));
-            if (Labeled && withLabels) {
-                Label L;
-                for (INDEX i = 0; i < nodes(); ++i) {
-                    In.read((char *) (&L), sizeof(Label));
-                    this->_labels.emplace_back(L);
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-
-            }
-            bool OnlyGraph;
-            In.read((char *) (&OnlyGraph), sizeof(bool));
-            if (!OnlyGraph) {
-            }
-            In.close();
-        } else if (extension == ".edges" || extension == ".txt") {
-            std::string graph_name = std::filesystem::path(graphPath).stem().string();
-            this->_name = graph_name;
-            NodeId src;
-            NodeId dest;
-            std::string a, b;
-            std::string line;
-            std::ifstream infile(graphPath);
-            std::vector<std::pair<INDEX, INDEX>> graphEdges;
-            std::set<INDEX> graphNodeIds;
-            std::unordered_map<INDEX,INDEX> originalIdsToNodeIds;
-            while (std::getline(infile, line)) {
-                std::istringstream iss(line);
-                iss >> a;
-                if (a == "#") {
-                    continue;
-                }
-                iss >> b;
-                // Check if file is of format
-                // num_nodes
-                // node_idA node_idB
-                // ...
-                if (b.empty()) {
-                    for (INDEX i = 0; i < std::stoull(a); ++i) {
-                        this->_graph.emplace_back();
-                    }
-                } else {
-                    src = std::stoull(a);
-                    dest = std::stoull(b);
-                    graphEdges.emplace_back(src, dest);
-                    graphNodeIds.emplace(src);
-                    graphNodeIds.emplace(dest);
-                }
-            }
-            _nodes = graphNodeIds.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
-            this->_in_degrees.resize(_nodes);
-            this->_out_degrees.resize(_nodes);
-            INDEX nodeCounter = 0;
-            for (auto x : graphNodeIds) {
-                originalIdsToNodeIds.insert({x,nodeCounter});
-                ++nodeCounter;
-            }
-            for (auto edge : graphEdges) {
-                GraphStruct::AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], true);
-            }
-            if (!labelPath.empty() && withLabels) {
-                std::string label_extension = std::filesystem::path(labelPath).extension().string();
-                std::ifstream label_file(labelPath);
-                if (label_extension == ".vertexids"){
-                    std::string label_line;
-                    _labels = Labels(nodes(), 0);
-                    Label label = 0;
-                    while(std::getline(label_file, label_line)){
-                        std::istringstream iss(label_line);
-                        std::string token;
-                        while (std::getline(iss, token, ' ')){
-                            _labels[originalIdsToNodeIds[std::stoi(token)]] = label;
-                        }
-                        ++label;
-                    }
-                }
-                else {
-                    try {
-                        NodeId id;
-                        Label label;
-                        while (label_file >> id >> label) {
-                            _labels.push_back(label);
-                        }
-                    }
-                    catch (...) {
-                    }
-                }
-                if (this->_labels.size() == this->_graph.size()) {
-                    update_node_label_information();
-                } else {
-                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
-                                             " labels for " + std::to_string(this->nodes()) + " nodes");
-                }
-            }
-
+        // the writer stores every arc once (Src -> Dst); it used to be read in both directions
+        this->AddEdge(Src, Dst, CheckExistence(false));
+    }
+    bool Labeled = false;
+    In.read(reinterpret_cast<char *>(&Labeled), sizeof(bool));
+    if (Labeled) {
+        Labels labels(size);
+        for (INDEX i = 0; i < size; ++i) {
+            In.read(reinterpret_cast<char *>(&labels[i]), sizeof(Label));
+        }
+        if (!In) {
+            throw std::runtime_error("Load: truncated labels in " + graphPath);
+        }
+        if (options.withLabels) {
+            this->SetLabels(&labels);
         }
     }
-
-    this->sortNeighborIds();
+    this->graphType = Type;
     if (GraphFunctions::CheckTree(*this)) {
         this->graphType = GraphType::TREE;
     }
@@ -444,6 +336,7 @@ inline void DGraphStruct::Save(const SaveParams& saveParams) {
                 }
                 ++Src;
             }
+            break;
         }
         case GraphFormat::PEREGRINE_DATA:
             break;
@@ -479,14 +372,6 @@ inline void DGraphStruct::on_node_removed(const NodeId nodeId) {
     if (nodeId < this->_out_degrees.size()) {
         this->_out_degrees.erase(this->_out_degrees.begin() + static_cast<std::ptrdiff_t>(nodeId));
     }
-}
-
-inline bool DGraphStruct::AddEdge(const NodeId source, const NodeId destination) {
-    return DGraphStruct::AddEdge(source, destination, true);
-}
-
-inline bool DGraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge) {
-    return DGraphStruct::AddEdge(edge.first, edge.second);
 }
 
 inline void DGraphStruct::ReadNodeFeatures(double value, INDEX pos, const std::string &nodeFeatureName) {

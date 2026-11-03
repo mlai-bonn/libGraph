@@ -30,7 +30,7 @@ std::string CopyHarnessTestData(const std::string& name) {
 // P-22 directed loading): the DDataGraph .edges/.data -> .bgf round trip does not reproduce the graph.
 TEST(LegacyHarness, DISABLED_DDataGraphRoundTrip) {
     const std::string dir = CopyHarnessTestData("LegacyHarness_DDataGraphRoundTrip");
-    DDataGraph dataGraph = DDataGraph(dir + "DGraph.edges", true, true, dir + "DGraph.data");
+    DDataGraph dataGraph = DDataGraph(dir + "DGraph.edges", LoadOptions{.withLabels = true, .labelPath = dir + "DGraph.data"});
     dataGraph.Save({dir, "DGraph"});
     const DDataGraph loadGraph = DDataGraph(dir + "DGraph.bgf");
     EXPECT_TRUE(dataGraph == loadGraph);

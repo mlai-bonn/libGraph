@@ -89,7 +89,7 @@ inline LoadSave::LoadLabelsFromPath(const std::string& Path, std::vector<Labels>
 template<typename T>
 inline void LoadSave::Convert(const std::string &graphPath, const std::string &Name,
                                  GraphFormat Format, bool relabeling, bool withLabels, const std::string &labelPath, bool Labeled) {
-    T graph = T(graphPath, relabeling, withLabels, labelPath);
+    T graph = T(graphPath, LoadOptions{relabeling, withLabels, labelPath});
     graph.Save({"", Name, Format, Labeled});
 }
 
@@ -103,7 +103,7 @@ inline void LoadSave::Convert(const std::string &path, GraphFormat Format, const
     }
     for(const auto& f_path : files){
         if (std::filesystem::path(f_path).extension() == extension){
-            T graph = T(f_path, true, false, "");
+            T graph = T(f_path);
             graph.Save({"", "", Format, false});
         }
     }
@@ -123,7 +123,7 @@ inline void LoadSave::LoadGraphsFromPath(const std::string& graphPath, const std
             if (entry.path().extension().string() == extension || extension.empty()) {
                 std::string path = entry.path().string();
                 if (searchName.empty() || path.find(searchName) != std::string::npos) {
-                    T graph(path, true, true, labelPath);
+                    T graph(path, LoadOptions{.relabeling = true, .withLabels = true, .labelPath = labelPath});
                     if (graphSizes == nullptr ||
                         graphSizes->find(static_cast<int>(graph.nodes())) != graphSizes->end()) {
                         if (patternNum == -1 || graphSizes == nullptr ||

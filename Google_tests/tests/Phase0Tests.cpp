@@ -191,7 +191,7 @@ TEST(Phase0BinarySave, LabeledRoundTrip) {
     copy.Save({.graphPath = out, .Name = "labeled", .Format = GraphFormat::BINARY, .Labeled = true});
     ASSERT_TRUE(std::filesystem::exists(out + "labeled.bin"));
 
-    const GraphStruct loaded(out + "labeled.bin", true, true);
+    const GraphStruct loaded(out + "labeled.bin", LoadOptions{.withLabels = true});
     EXPECT_EQ(loaded.GetName(), "bin_graph");
     EXPECT_EQ(loaded.nodes(), g.nodes());
     EXPECT_EQ(loaded.edges(), g.edges());

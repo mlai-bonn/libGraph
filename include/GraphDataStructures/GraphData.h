@@ -213,7 +213,7 @@ void GraphData<T>::LoadGRAPHLIST(std::vector<T> &graphs, const std::string &grap
                 int edgeCounter = 0;
                 unsigned int added_edges = 0;
                 for (const auto & edge: graphEdges) {
-                    if (graph.AddEdge(edge.first, edge.second, {edgeLabels[edgeCounter]})){
+                    if (graph.AddEdge(edge.first, edge.second, std::vector<double>{static_cast<double>(edgeLabels[edgeCounter])})){
                         ++added_edges;
                     }
                     ++edgeCounter;
@@ -237,7 +237,7 @@ void GraphData<T>::LoadGRAPHLIST(std::vector<T> &graphs, const std::string &grap
             int edgeCounter = 0;
             unsigned int added_edges = 0;
             for (const auto & edge: graphEdges) {
-                if (graph.AddEdge(edge.first, edge.second, {edgeLabels[edgeCounter]})){
+                if (graph.AddEdge(edge.first, edge.second, std::vector<double>{static_cast<double>(edgeLabels[edgeCounter])})){
                     ++added_edges;
                 }
                 ++edgeCounter;

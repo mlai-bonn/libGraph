@@ -22,6 +22,7 @@ struct DDataGraph : DGraphStruct{
      * @param size size of the graph, i.e., number of nodes
      * @param labels labels of the nodes
      */
+    DDataGraph(const std::string& name, INDEX size);
     DDataGraph(const std::string& name, INDEX size, const Labels& labels);
 
     /**
@@ -31,11 +32,11 @@ struct DDataGraph : DGraphStruct{
      * @param withLabels
      * @param labelPath
      */
-    explicit DDataGraph(const std::string & graphPath, bool relabeling = true, bool withLabels = false, const std::string& labelPath = "");
+    explicit DDataGraph(const std::filesystem::path& graphPath, const LoadOptions& options = {});
 
 
-    // TODO check functions
-    void Load(const std::string & graphPath, bool relabeling, bool withLabels, const std::string& labelPath, const std::string& format = "");
+    using DGraphStruct::Load;
+    void Load(const std::string & graphPath, const LoadOptions& options) override;
     void Save(const SaveParams& saveParams) override;
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
@@ -53,7 +54,11 @@ struct DDataGraph : DGraphStruct{
     void Reset(INDEX size) override;
     void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData) override;
 
-    // Edges
+    // Edges (arcs added without data get empty edge data)
+    using DGraphStruct::AddEdge;
+    using DGraphStruct::RemoveEdge;
+    bool AddEdge(NodeId source, NodeId destination, CheckExistence check_existence) override;
+    bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData) override;
     bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData, bool check_existence) override;
     bool AddEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& edgeData, bool check_existence) override;
 
@@ -61,7 +66,7 @@ struct DDataGraph : DGraphStruct{
     bool RemoveEdge(const std::pair<NodeId, NodeId>& edge) override;
 
     void RelabelEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData) override;
-    void RelabelEdge(const std::pair<NodeId, NodeId>& edge, std::vector<double>& newEdgeData) override;
+    void RelabelEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& newEdgeData) override;
 
     // Data access (const functions that do not change the underlying graph data)
     double GetNodeData(NodeId node, const std::string& type) const override;
@@ -87,7 +92,7 @@ struct DDataGraph : DGraphStruct{
     static bool dijkstra(const DDataGraph& graph, NodeId src, NodeId dest, double (*weight_function)(const DDataGraph&, EDGE), std::vector<NodeId>& path, std::vector<double>& distances, double& length);
 
     bool operator==(const DDataGraph &rhs) const {
-        if ((DGraphStruct) *this != (DGraphStruct) rhs){
+        if (static_cast<const DGraphStruct&>(*this) != static_cast<const DGraphStruct&>(rhs)){
             return false;
         }
         if (_edge_data_size != rhs._edge_data_size){
@@ -130,6 +135,10 @@ private:
 /// Default constructor
 inline DDataGraph::DDataGraph() = default;
 
+inline DDataGraph::DDataGraph(const std::string& name, const INDEX size) : DGraphStruct(name, size) {
+    this->_node_data.resize(size);
+}
+
 inline DDataGraph::DDataGraph(const std::string& name, const INDEX size, const Labels &labels) : DGraphStruct(name, size, labels) {
     this->_node_data.resize(size);
 }
@@ -139,19 +148,21 @@ inline DDataGraph::DDataGraph(const std::string& name, const INDEX size, const L
 /// \param relabeling if true node labels start with 0 and end with size-1, otherwise use original labels TODO check this
 /// \param withLabels if considering node attributes
 /// \param labelPath path to node data
-inline DDataGraph::DDataGraph(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath){
-    DDataGraph::Load(graphPath, relabeling, withLabels,labelPath);
+inline DDataGraph::DDataGraph(const std::filesystem::path &graphPath, const LoadOptions& options){
+    DDataGraph::Load(graphPath.string(), options);
 }
 
-inline void DDataGraph::Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format) {
-    int Version = 1;
-    int graphId = 0;
+inline void DDataGraph::Load(const std::string &graphPath, const LoadOptions& options) {
+    const bool withLabels = options.withLabels;
+    const std::string& labelPath = options.labelPath;
     if (std::filesystem::is_regular_file(graphPath)) {
         std::string extension = std::filesystem::path(graphPath).extension().string();
-        if (extension == ".bgf"){
-            DGraphStruct::Load(graphPath, relabeling,withLabels,labelPath);
+        if (extension != ".edges" && extension != ".txt") {
+            // .bgf, .bgfs, .bin and the dimacs/aids formats (used to handle .bgf only)
+            DGraphStruct::Load(graphPath, options);
+            return;
         }
-        else if (extension == ".edges" || extension == ".txt") {
+        {
             std::string graph_name = std::filesystem::path(graphPath).stem().string();
             this->_name = graph_name;
             NodeId src;
@@ -192,11 +203,9 @@ inline void DDataGraph::Load(const std::string &graphPath, bool relabeling, bool
                     }
                 }
             }
-            _nodes = graphNodeIds.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
-            this->_in_degrees.resize(_nodes);
-            this->_out_degrees.resize(_nodes);
+            this->Reset(0);
+            this->_name = graph_name;
+            this->AddNodes(graphNodeIds.size());
             INDEX nodeCounter = 0;
             for (auto x: graphNodeIds) {
                 originalIdsToNodeIds.insert({x, nodeCounter});
@@ -376,6 +385,14 @@ inline void DDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel, c
     GraphStruct::RelabelNode(nodeId, newLabel, nodeData);
 }
 
+inline bool DDataGraph::AddEdge(const NodeId source, const NodeId destination, const CheckExistence check_existence) {
+    return DDataGraph::AddEdge(source, destination, std::vector<double>{}, check_existence);
+}
+
+inline bool DDataGraph::AddEdge(const NodeId source, const NodeId destination, const std::vector<double>& edgeData) {
+    return DDataGraph::AddEdge(source, destination, edgeData, true);
+}
+
 inline bool DDataGraph::AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData,
     bool check_existence) {
     // check first, so that a rejected (duplicate) edge keeps its data
@@ -414,7 +431,7 @@ inline void DDataGraph::RelabelEdge(const NodeId source, const NodeId destinatio
     DGraphStruct::RelabelEdge(source, destination, edgeData);
 }
 
-inline void DDataGraph::RelabelEdge(const std::pair<NodeId, NodeId> &edge, std::vector<double> &newEdgeData) {
+inline void DDataGraph::RelabelEdge(const std::pair<NodeId, NodeId> &edge, const std::vector<double> &newEdgeData) {
     DDataGraph::RelabelEdge(edge.first, edge.second, newEdgeData);
 }
 
@@ -558,7 +575,7 @@ inline void DDataGraph::ReadNodeFeatures(double value, INDEX pos, const std::str
 }
 
 inline bool DDataGraph::ReadEdges(INDEX Src, INDEX Dst, std::vector<double> &edgeData) {
-    return this->AddEdge(Src, Dst, edgeData, true);
+    return DDataGraph::AddEdge(Src, Dst, edgeData, true);
 }
 
 

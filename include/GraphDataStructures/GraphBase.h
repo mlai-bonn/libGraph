@@ -86,7 +86,7 @@ struct GraphStruct{
      * @param format format of the graph file
      * @param search_name if not empty only graphs with the given name will be loaded
      */
-    explicit GraphStruct(const std::string & graphPath, bool relabeling = true, bool withLabels = false, const std::string& labelPath = "", const std::string& format = "", const std::string& search_name = "");
+    explicit GraphStruct(const std::filesystem::path& graphPath, const LoadOptions& options = {});
 
     /**
      * Function for loading a graph from a file
@@ -97,7 +97,16 @@ struct GraphStruct{
      * @param format format of the graph file
      * @param search_name if not empty only graphs with the given name will be loaded
      */
-    virtual void Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format = "", const std::string& search_name = "");
+    virtual void Load(const std::string &graphPath, const LoadOptions& options);
+    /// Load with default options.
+    void Load(const std::string &graphPath) { this->Load(graphPath, LoadOptions{}); }
+    /// Deprecated spelling of Load(graphPath, LoadOptions{...}).
+    void Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath = "", const std::string& format = "", const std::string& search_name = "") {
+        this->Load(graphPath, LoadOptions{relabeling, withLabels, labelPath, format, search_name});
+    }
+
+    /// True for directed graph types (DGraphStruct, DDataGraph): the adjacency then holds out-neighbors only.
+    virtual bool IsDirected() const { return false; }
 
     /**
      * Function for saving the graph to a file
@@ -171,8 +180,8 @@ struct GraphStruct{
     // Edges
     virtual bool AddEdge(NodeId source, NodeId destination);
     virtual bool AddEdge(const std::pair<NodeId, NodeId>& edge);
-    virtual bool AddEdge(NodeId source, NodeId destination, bool check_existence);
-    virtual bool AddEdge(const std::pair<NodeId, NodeId>& edge, bool check_existence);
+    virtual bool AddEdge(NodeId source, NodeId destination, CheckExistence check_existence);
+    virtual bool AddEdge(const std::pair<NodeId, NodeId>& edge, CheckExistence check_existence);
     virtual bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData);
     virtual bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData, bool check_existence);
     virtual bool AddEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& edgeData, bool check_existence);
@@ -181,7 +190,7 @@ struct GraphStruct{
     virtual bool RemoveEdge(const std::pair<NodeId, NodeId>& edge);
 
     virtual void RelabelEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData){};
-    virtual void RelabelEdge(const std::pair<NodeId, NodeId>& edge, std::vector<double>& newEdgeData){};
+    virtual void RelabelEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& newEdgeData){};
 
     /**
      * Resets the labels of the whole graph to the given labels
@@ -358,23 +367,33 @@ struct GraphStruct{
         return this->nodes();
     }
 
+    /**
+     * Iterates over every edge once. Undirected graphs: each edge {u, v} once, as (smaller id, larger id);
+     * directed graphs: every arc, as (source, destination).
+     */
     struct EdgeIterator{
         // Prefix increment
         void operator++() {
             ++neighborIdx;
-            bool condition = (neighborIdx >= _graph->degree(srcId) || _graph->neighbor(srcId, neighborIdx) > srcId);
-            while(condition){
-                    ++srcId;
-                    neighborIdx = 0;
+            while(skip()){
+                ++srcId;
+                neighborIdx = 0;
                 if (srcId >= this->_graph->nodes()){
                     return;
                 }
-                condition = (neighborIdx >= _graph->degree(srcId) || _graph->neighbor(srcId, neighborIdx) > srcId);
             }
             dstId = this->_graph->neighbor(srcId, neighborIdx);
         };
 
+        // true if position (srcId, neighborIdx) is not an edge to report
+        [[nodiscard]] bool skip() const {
+            return neighborIdx >= _graph->degree(srcId) || (!directed && _graph->neighbor(srcId, neighborIdx) > srcId);
+        }
+
         std::pair<NodeId, NodeId> operator*() const {
+            if (directed) {
+                return {srcId, dstId};
+            }
             return {dstId, srcId};
         }
         friend bool operator== (const EdgeIterator& a, std::pair<NodeId, INDEX> b) {
@@ -392,25 +411,25 @@ struct GraphStruct{
         NodeId srcId{};
         NodeId dstId{};
         NodeId neighborIdx{};
+        bool directed = false;
 
     };
 
     [[nodiscard]] EdgeIterator first_edge() const {
-        if (edges() == 0){
-            return EdgeIterator(this, this->nodes(), 0,0);
+        EdgeIterator it{this, 0, 0, 0, this->IsDirected()};
+        if (edges() == 0 || nodes() == 0){
+            it.srcId = this->nodes();
+            return it;
         }
-        NodeId startNode = 0;
-        INDEX neighborIdx = 0;
-        bool condition = neighborIdx >= this->degree(startNode) || this->neighbor(startNode, neighborIdx) > startNode;
-        while(condition){
-            ++startNode;
-            neighborIdx = 0;
-            if (startNode >= this->nodes()){
-                break;
+        while (it.skip()) {
+            ++it.srcId;
+            it.neighborIdx = 0;
+            if (it.srcId >= this->nodes()) {
+                return it; // no edge (used to read _graph[nodes()] out of bounds)
             }
-            condition = neighborIdx >= this->degree(startNode) || this->neighbor(startNode, neighborIdx) > startNode;
         }
-        return EdgeIterator{this,startNode, this->_graph[startNode][neighborIdx],  0};
+        it.dstId = this->_graph[it.srcId][it.neighborIdx];
+        return it;
     }
 
     [[nodiscard]] NodeId last_edge() const {
@@ -466,7 +485,7 @@ struct GraphStruct{
             ++startNode;
             neighborIdx = 0;
             if (startNode >= this->nodes()){
-                break;
+                return EdgeIteratorDirected{this, this->nodes(), 0, 0};
             }
             condition = neighborIdx >= this->degree(startNode);
         }
@@ -600,7 +619,7 @@ public:
     virtual bool IsEdge(const std::pair<NodeId, NodeId>& edge) const;
     virtual bool IsEdge(const EdgeIterator& edge) const;
     virtual bool AddEdge(const EdgeIterator& edge);
-    virtual bool AddEdge(const EdgeIterator& edge, bool check_existence);
+    virtual bool AddEdge(const EdgeIterator& edge, CheckExistence check_existence);
     virtual bool RemoveEdge(const EdgeIterator& edge);
 
     //Get get_neighbors by []
@@ -930,7 +949,7 @@ inline Nodes &GraphStruct::neighbors(const NodeId nodeId) {
 /// \param destination
 /// \param check_existence
 /// \return
-inline bool GraphStruct::AddEdge(NodeId source, NodeId destination, const bool check_existence) {
+inline bool GraphStruct::AddEdge(NodeId source, NodeId destination, const CheckExistence check_existence) {
     check_node(source, "AddEdge");
     check_node(destination, "AddEdge");
     if (check_existence && IsEdge(source, destination)) {
@@ -955,17 +974,18 @@ inline bool GraphStruct::AddEdge(NodeId source, NodeId destination, const bool c
 /// \param source
 /// \param destination
 /// \return
-inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId>& edge, const bool check_existence) {
+inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId>& edge, const CheckExistence check_existence) {
     return AddEdge(edge.first, edge.second, check_existence);
 }
 
 inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination, const std::vector<double> &edgeData) {
-    return AddEdge(source, destination, true);
+    return this->AddEdge(source, destination, edgeData, true);
 }
 
 inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination, const std::vector<double>& edgeData,
                                  const bool check_existence) {
-    return AddEdge(source, destination, check_existence);
+    // the base graph has no edge data
+    return this->AddEdge(source, destination, CheckExistence(check_existence));
 }
 
 inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const std::vector<double>& edgeData,
@@ -977,7 +997,7 @@ inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const st
 /// \param edge
 /// \param check_existence
 /// \return
-inline bool GraphStruct::AddEdge(const EdgeIterator& edge, const bool check_existence) {
+inline bool GraphStruct::AddEdge(const EdgeIterator& edge, const CheckExistence check_existence) {
     return AddEdge(*edge, check_existence);
 }
 
@@ -1156,8 +1176,8 @@ inline NodeId GraphStruct::random_neighbor_in_range(NodeId nodeId, INDEX minIdx,
 /// \param relabeling
 /// \param withLabels
 /// \param labelPath
-inline GraphStruct::GraphStruct(const std::string &graphPath, bool relabeling, bool withLabels, const std::string & labelPath, const std::string& format, const std::string& search_name) {
-    GraphStruct::Load(graphPath, relabeling, withLabels, labelPath, format, search_name);
+inline GraphStruct::GraphStruct(const std::filesystem::path &graphPath, const LoadOptions& options) {
+    GraphStruct::Load(graphPath.string(), options);
 }
 
 /// Save _graph in certain path and format
@@ -1406,7 +1426,11 @@ inline void GraphStruct::SetLabels(const Labels* labels) {
     update_node_label_information();
 }
 
-inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format, const std::string& search_name) {
+inline void GraphStruct::Load(const std::string &graphPath, const LoadOptions& options) {
+    const bool withLabels = options.withLabels;
+    const std::string& labelPath = options.labelPath;
+    const std::string& format = options.format;
+    const std::string& search_name = options.searchName;
     int graphId = 0;
     std::string path = graphPath;
     if (!search_name.empty()) {
@@ -1603,10 +1627,9 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                     graphNodeIds.emplace(dest);
                 }
             }
-            _nodes = graphNodeIds.size();
-            NodeId num_edges = graphEdges.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
+            // allocate through the node mutators, so that derived types size their tables too
+            this->Reset(0);
+            this->AddNodes(graphNodeIds.size());
             INDEX nodeCounter = 0;
             for (auto x: graphNodeIds) {
                 originalIdsToNodeIds.insert({x, nodeCounter});
@@ -1614,7 +1637,7 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
             }
             unsigned int num_edges_duplicates = 0;
             for (auto edge: graphEdges) {
-                if (!GraphStruct::AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], true)) {
+                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
                     std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
                               << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
                     if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
@@ -1694,10 +1717,9 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                     graphNodeIds.emplace(dest);
                 }
             }
-            _nodes = graphNodeIds.size();
-            NodeId num_edges = graphEdges.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
+            // allocate through the node mutators, so that derived types size their tables too
+            this->Reset(0);
+            this->AddNodes(graphNodeIds.size());
             INDEX nodeCounter = 0;
             for (auto x: graphNodeIds) {
                 originalIdsToNodeIds.insert({x, nodeCounter});
@@ -1705,7 +1727,7 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
             }
             int num_edges_duplicates = 0;
             for (auto edge: graphEdges) {
-                if (!GraphStruct::AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], true)) {
+                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
                     std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
                               << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
                     if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
@@ -1786,10 +1808,9 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                     graphNodeIds.emplace(dest);
                 }
             }
-            _nodes = graphNodeIds.size();
-            NodeId num_edges = graphEdges.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
+            // allocate through the node mutators, so that derived types size their tables too
+            this->Reset(0);
+            this->AddNodes(graphNodeIds.size());
             INDEX nodeCounter = 0;
             for (auto x: graphNodeIds) {
                 originalIdsToNodeIds.insert({x, nodeCounter});
@@ -1797,7 +1818,7 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
             }
             int num_edges_duplicates = 0;
             for (auto edge: graphEdges) {
-                if (!GraphStruct::AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], true)) {
+                if (!this->AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], CheckExistence(true))) {
                     std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
                               << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
                     if (this->IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
@@ -2267,12 +2288,13 @@ inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel, 
     this->RelabelNode(nodeId, newLabel);
 }
 
+// the convenience overloads dispatch virtually, so that every graph type adds its own kind of edge
 inline bool GraphStruct::AddEdge(const NodeId source, const NodeId destination) {
-    return GraphStruct::AddEdge(source, destination, true);
+    return this->AddEdge(source, destination, CheckExistence(true));
 }
 
 inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge) {
-    return GraphStruct::AddEdge(edge.first, edge.second, true);
+    return this->AddEdge(edge.first, edge.second, CheckExistence(true));
 }
 
 
@@ -2301,11 +2323,11 @@ inline bool GraphStruct::RemoveEdge(NodeId source, NodeId destination) {
 }
 
 inline bool GraphStruct::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
-    return GraphStruct::RemoveEdge(edge.first, edge.second);
+    return this->RemoveEdge(edge.first, edge.second);
 }
 
 inline bool GraphStruct::RemoveEdge(const EdgeIterator &edge) {
-    return GraphStruct::RemoveEdge(*edge);
+    return this->RemoveEdge(*edge);
 }
 
 inline void GraphStruct::Reset(const INDEX size) {

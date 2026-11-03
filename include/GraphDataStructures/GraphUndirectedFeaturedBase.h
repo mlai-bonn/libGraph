@@ -44,11 +44,11 @@ struct UDataGraph : GraphStruct{
      * @param withLabels
      * @param labelPath
      */
-    explicit UDataGraph(const std::string & graphPath, const std::string& labelPath = "", bool relabeling = true, bool withLabels = false);
+    explicit UDataGraph(const std::filesystem::path& graphPath, const LoadOptions& options = {});
 
 
-    // TODO check functions
-    void Load(const std::string & graphPath, bool relabeling, bool withLabels, const std::string& labelPath, const std::string& format = "");
+    using GraphStruct::Load;
+    void Load(const std::string & graphPath, const LoadOptions& options) override;
     void Save(const SaveParams& saveParams) override;
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
@@ -65,7 +65,10 @@ struct UDataGraph : GraphStruct{
     void Reset(INDEX size) override;
     void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData) override;
 
-    // Edges
+    // Edges (edges added without data get empty edge data)
+    using GraphStruct::AddEdge;
+    using GraphStruct::RemoveEdge;
+    bool AddEdge(NodeId source, NodeId destination, CheckExistence check_existence) override;
     bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData) override;
     bool AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData, bool check_existence) override;
     bool AddEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& edgeData, bool check_existence) override;
@@ -74,7 +77,7 @@ struct UDataGraph : GraphStruct{
     bool RemoveEdge(const std::pair<NodeId, NodeId>& edge) override;
 
     void RelabelEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData) override;
-    void RelabelEdge(const std::pair<NodeId, NodeId>& edge, std::vector<double>& newEdgeData) override;
+    void RelabelEdge(const std::pair<NodeId, NodeId>& edge, const std::vector<double>& newEdgeData) override;
 
     // Data access (const functions that do not change the underlying graph data)
     double GetNodeData(NodeId node, const std::string& type) const override;
@@ -100,7 +103,7 @@ struct UDataGraph : GraphStruct{
     static bool dijkstra(const UDataGraph& graph, NodeId src, NodeId dest, double (*weight_function)(const UDataGraph&, EDGE), std::vector<NodeId>& path, std::vector<double>& distances, double& length);
 
     bool operator==(const UDataGraph &rhs) const {
-        if ((GraphStruct) *this != (GraphStruct) rhs){
+        if (static_cast<const GraphStruct&>(*this) != static_cast<const GraphStruct&>(rhs)){
             return false;
         }
         if (_edge_data_size != rhs._edge_data_size){
@@ -156,19 +159,21 @@ inline UDataGraph::UDataGraph(const std::string& name, const INDEX size, const L
 /// \param relabeling if true node labels start with 0 and end with size-1, otherwise use original labels TODO check this
 /// \param withLabels if considering node attributes
 /// \param labelPath path to node data
-inline UDataGraph::UDataGraph(const std::string &graphPath, const std::string &labelPath, bool relabeling, bool withLabels){
-    UDataGraph::Load(graphPath, relabeling, withLabels,labelPath);
+inline UDataGraph::UDataGraph(const std::filesystem::path &graphPath, const LoadOptions& options){
+    UDataGraph::Load(graphPath.string(), options);
 }
 
-inline void UDataGraph::Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format) {
-    int Version = 1;
-    int graphId = 0;
+inline void UDataGraph::Load(const std::string &graphPath, const LoadOptions& options) {
+    const bool withLabels = options.withLabels;
+    const std::string& labelPath = options.labelPath;
     if (std::filesystem::is_regular_file(graphPath)) {
         std::string extension = std::filesystem::path(graphPath).extension().string();
-        if (extension == ".bgf"){
-            GraphStruct::Load(graphPath, relabeling,withLabels,labelPath);
+        if (extension != ".edges" && extension != ".txt") {
+            // .bgf, .bgfs, .bin and the dimacs/aids formats (used to handle .bgf only)
+            GraphStruct::Load(graphPath, options);
+            return;
         }
-        else if (extension == ".edges" || extension == ".txt") {
+        {
             std::string graph_name = std::filesystem::path(graphPath).stem().string();
             this->_name = graph_name;
             NodeId src;
@@ -209,9 +214,9 @@ inline void UDataGraph::Load(const std::string &graphPath, bool relabeling, bool
                     }
                 }
             }
-            _nodes = graphNodeIds.size();
-            this->_degrees.resize(_nodes);
-            this->_graph.resize(_nodes);
+            this->Reset(0);
+            this->_name = graph_name;
+            this->AddNodes(graphNodeIds.size());
             INDEX nodeCounter = 0;
             for (auto x: graphNodeIds) {
                 originalIdsToNodeIds.insert({x, nodeCounter});
@@ -398,6 +403,10 @@ inline void UDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel, c
     GraphStruct::RelabelNode(nodeId, newLabel, nodeData);
 }
 
+inline bool UDataGraph::AddEdge(const NodeId source, const NodeId destination, const CheckExistence check_existence) {
+    return UDataGraph::AddEdge(source, destination, std::vector<double>{}, check_existence);
+}
+
 inline bool UDataGraph::AddEdge(const NodeId source, const NodeId destination, const std::vector<double> &edgeData) {
     return UDataGraph::AddEdge(source, destination, edgeData, true);
 }
@@ -444,7 +453,7 @@ inline void UDataGraph::RelabelEdge(const NodeId source, const NodeId destinatio
     GraphStruct::RelabelEdge(source, destination, edgeData);
 }
 
-inline void UDataGraph::RelabelEdge(const std::pair<NodeId, NodeId> &edge, std::vector<double> &newEdgeData) {
+inline void UDataGraph::RelabelEdge(const std::pair<NodeId, NodeId> &edge, const std::vector<double> &newEdgeData) {
     UDataGraph::RelabelEdge(edge.first, edge.second, newEdgeData);
 }
 
