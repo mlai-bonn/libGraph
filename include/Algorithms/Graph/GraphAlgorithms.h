@@ -395,152 +395,99 @@ inline bool GraphAlgorithms::IsMaximalOuterplanarSubgraph(const GraphStruct &gra
 }
 
 
-// A C++ program to find biconnected components in a given undirected graph
-
-// A recursive function that finds and prints strongly connected
-// components using DFS traversal
-// u --> The vertex to be visited next
-// disc[] --> Stores discovery times of visited vertices
-// low[] -- >> earliest visited vertex (the vertex with minimum
-// discovery time) that can be reached from subtree
-// rooted with current vertex
-// *st -- >> To store visited edges
-inline void GraphAlgorithms::BCCUtil(const GraphStruct& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& disc, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges, std::vector<NodeId>& parents, std::vector<NodeId>& visitedId, int& discovery_time)
-{
-
-    // Initialize discovery time and low value
-    disc[u] = low[u] = ++discovery_time;
-    int children = 0;
-
-    // Go through all vertices adjacent to this
-    for (NodeId i = 0; i < graph.degree(u); ++i) {
-        NodeId v = graph.neighbor(u, i); // v is current adjacent of 'u'
-
-        // If v is not visited yet, then recur for it
-        if (disc[v] == -1) {
-            children++;
-            parents[v] = u;
-            // store the edge in stack
-            edges.emplace_back(u, v);
-            BCCUtil(graph, components, v, disc, low, edges, parents, visitedId, discovery_time);
-
-            // Check if the subtree rooted with 'v' has a
-            // connection to one of the ancestors of 'u'
-            // Case 1 -- per Strongly Connected Components Article
-            low[u] = std::min(low[u], low[v]);
-
-            // If u is an articulation point,
-            // pop all edges from stack till u -- v
-            if ((disc[u] == 1 && children > 1) || (disc[u] > 1 && low[v] >= disc[u])) {
+namespace graph_algorithms_detail {
+    /**
+     * @brief Iterative Hopcroft-Tarjan biconnected components, one DFS tree rooted at root.
+     * @details This is a faithful iterative transformation of the former recursive BCCUtil: it visits the
+     * neighbours in the same order, and pops the components in the same order, so the output is unchanged.
+     * The explicit stack of (node, next neighbour index, children) frames removes the recursion depth limit
+     * (a 50k-node path overflowed the 8 MB stack before).
+     * @param disc discovery time per node, NodeId(-1) if unvisited
+     * @param visitedId stamp per node, used to add each node once per component
+     * @param time the running discovery time; incremented on discovery and after each popped component
+     */
+    template<typename TimeT>
+    inline void BCCIterative(const GraphStruct &graph, std::vector<std::vector<NodeId>> &components, NodeId root,
+                             std::vector<NodeId> &disc, std::vector<NodeId> &low,
+                             std::vector<std::pair<NodeId, NodeId>> &edges, std::vector<NodeId> &parents,
+                             std::vector<NodeId> &visitedId, TimeT &time) {
+        struct Frame {
+            NodeId node;
+            INDEX next;
+            int children;
+        };
+        constexpr NodeId unvisited = static_cast<NodeId>(-1);
+        auto add_once = [&](NodeId node) {
+            if (visitedId[node] != static_cast<NodeId>(time)) {
+                components.back().emplace_back(node);
+                visitedId[node] = static_cast<NodeId>(time);
+            }
+        };
+        std::vector<Frame> stack;
+        disc[root] = low[root] = static_cast<NodeId>(++time);
+        stack.push_back({root, 0, 0});
+        while (!stack.empty()) {
+            Frame &frame = stack.back();
+            const NodeId u = frame.node;
+            if (frame.next < graph.degree(u)) {
+                const NodeId v = graph.neighbor(u, frame.next);
+                ++frame.next;
+                if (disc[v] == unvisited) {
+                    // tree edge: descend into v (frame is not used after the push_back)
+                    ++frame.children;
+                    parents[v] = u;
+                    edges.emplace_back(u, v);
+                    disc[v] = low[v] = static_cast<NodeId>(++time);
+                    stack.push_back({v, 0, 0});
+                } else if (v != parents[u]) {
+                    // back edge (or the second direction of an edge to a descendant)
+                    low[u] = std::min(low[u], disc[v]);
+                    if (disc[v] < disc[u]) {
+                        edges.emplace_back(u, v);
+                    }
+                }
+                continue;
+            }
+            // all neighbours of u are done: return to the parent
+            stack.pop_back();
+            if (stack.empty()) {
+                break;
+            }
+            const Frame &parentFrame = stack.back();
+            const NodeId p = parentFrame.node;
+            low[p] = std::min(low[p], low[u]);
+            // If p is an articulation point (or the root with more than one child), pop the edges up to p -- u
+            if ((disc[p] == 1 && parentFrame.children > 1) || (disc[p] > 1 && low[u] >= disc[p])) {
                 components.emplace_back();
-                while (edges.back().first != u || edges.back().second != v) {
-                    if (visitedId[edges.back().first] != discovery_time) {
-                        components.back().emplace_back(edges.back().first);
-                        visitedId[edges.back().first] = discovery_time;
-                    }
-                    if (visitedId[edges.back().second] != discovery_time) {
-                        components.back().emplace_back(edges.back().second);
-                        visitedId[edges.back().second] = discovery_time;
-                    }
+                while (edges.back().first != p || edges.back().second != u) {
+                    add_once(edges.back().first);
+                    add_once(edges.back().second);
                     edges.pop_back();
                 }
-                if (visitedId[edges.back().first] != discovery_time) {
-                    components.back().emplace_back(edges.back().first);
-                    visitedId[edges.back().first] = discovery_time;
-                }
-                if (visitedId[edges.back().second] != discovery_time) {
-                    components.back().emplace_back(edges.back().second);
-                    visitedId[edges.back().second] = discovery_time;
-                }
+                add_once(edges.back().first);
+                add_once(edges.back().second);
                 edges.pop_back();
-                discovery_time++;
-            }
-        }
-
-        // Update low value of 'u' only of 'v' is still in stack
-        // (i.e. it's a back edge, not cross edge).
-        // Case 2 -- per Strongly Connected Components Article
-        else if (v != parents[u]) {
-            low[u] = std::min(low[u], disc[v]);
-            if (disc[v] < disc[u]) {
-                edges.emplace_back(u, v);
+                ++time;
             }
         }
     }
 }
 
-// A C++ program to find biconnected components in a given undirected graph
+// Biconnected components of the DFS tree rooted at u (iterative, see graph_algorithms_detail::BCCIterative)
+inline void GraphAlgorithms::BCCUtil(const GraphStruct& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& disc, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges, std::vector<NodeId>& parents, std::vector<NodeId>& visitedId, int& discovery_time)
+{
+    graph_algorithms_detail::BCCIterative(graph, components, u, disc, low, edges, parents, visitedId, discovery_time);
+}
 
-// A recursive function that finds and prints strongly connected
-// components using DFS traversal
-// u --> The vertex to be visited next
-// disc[] --> Stores discovery times of visited vertices
-// low[] -- >> earliest visited vertex (the vertex with minimum
-// discovery time) that can be reached from subtree
-// rooted with current vertex
-// *st -- >> To store visited edges
+// Biconnected components of the DFS tree rooted at u, using the search tables of the GraphExtended
 inline void GraphAlgorithms::BCCUtil(GraphExtended& graph, std::vector<std::vector<NodeId>>& components, NodeId u, std::vector<NodeId>& low, std::vector<std::pair<NodeId, NodeId>>& edges)
 {
-
-    // Initialize discovery time and low value
-    graph._distances[u] = low[u] = ++graph._visited_id;
-    int children = 0;
-
-    // Go through all vertices adjacent to this
-    for (NodeId i = 0; i < graph.degree(u); ++i) {
-        NodeId v = graph.neighbor(u, i); // v is current adjacent of 'u'
-
-        // If v is not visited yet, then recur for it
-        if (graph._distances[v] == -1) {
-            children++;
-            graph._parents[v] = u;
-            // store the edge in stack
-            edges.emplace_back(u, v);
-            BCCUtil(graph, components, v, low, edges);
-
-            // Check if the subtree rooted with 'v' has a
-            // connection to one of the ancestors of 'u'
-            // Case 1 -- per Strongly Connected Components Article
-            low[u] = std::min(low[u], low[v]);
-
-            // If u is an articulation point,
-            // pop all edges from stack till u -- v
-            if ((graph._distances[u] == 1 && children > 1) || (graph._distances[u] > 1 && low[v] >= graph._distances[u])) {
-                components.emplace_back();
-                while (edges.back().first != u || edges.back().second != v) {
-                    if (graph._visited[edges.back().first] != graph._visited_id) {
-                        components.back().emplace_back(edges.back().first);
-                        graph._visited[edges.back().first] = graph._visited_id;
-                    }
-                    if (graph._visited[edges.back().second] != graph._visited_id) {
-                        components.back().emplace_back(edges.back().second);
-                        graph._visited[edges.back().second] = graph._visited_id;
-                    }
-                    edges.pop_back();
-                }
-                if (graph._visited[edges.back().first] != graph._visited_id) {
-                    components.back().emplace_back(edges.back().first);
-                    graph._visited[edges.back().first] = graph._visited_id;
-                }
-                if (graph._visited[edges.back().second] != graph._visited_id) {
-                    components.back().emplace_back(edges.back().second);
-                    graph._visited[edges.back().second] = graph._visited_id;
-                }
-                edges.pop_back();
-                graph._visited_id++;
-            }
-        }
-
-            // Update low value of 'u' only of 'v' is still in stack
-            // (i.e. it's a back edge, not cross edge).
-            // Case 2 -- per Strongly Connected Components Article
-        else if (v != graph._parents[u]) {
-            low[u] = std::min(low[u], graph._distances[v]);
-            if (graph._distances[v] < graph._distances[u]) {
-                edges.emplace_back(u, v);
-            }
-        }
+    // GraphExtended::ResetSearchInformation does not resize _parents (P-15), so make sure it fits here
+    if (graph._parents.size() != graph.nodes()) {
+        graph._parents.resize(graph.nodes(), static_cast<NodeId>(-1));
     }
+    graph_algorithms_detail::BCCIterative(static_cast<const GraphStruct &>(graph), components, u, graph._distances, low, edges,
+                                          graph._parents, graph._visited, graph._visited_id);
 }
 
 
