@@ -5,6 +5,7 @@
 #ifndef GRAPH_DIRECTED_BASE_H
 #define GRAPH_DIRECTED_BASE_H
 
+#include <deque>
 #include "GraphBase.h"
 
 struct DGraphStruct : public GraphStruct {
@@ -187,18 +188,22 @@ inline INDEX DGraphStruct::in_degree(NodeId node) {
 /// \return
 inline DGraphStruct DGraphStruct::GetBFSTree(const GraphStruct &graph, const NodeId rootNodeId) {
     DGraphStruct BFSTree = DGraphStruct(graph.GetName() + "BFS_Tree", graph.nodes(), graph.labels());
+    if (rootNodeId >= graph.nodes()) {
+        throw std::out_of_range("GetBFSTree: node " + std::to_string(rootNodeId) + " does not exist");
+    }
     std::vector<bool> VisitedNodes = std::vector<bool>(graph.nodes(), false);
     VisitedNodes[rootNodeId] = true;
-    std::vector<NodeId> CurrentNodes;
+    // FIFO queue (vector::insert(begin()) made the BFS quadratic, C2-31/C5-20)
+    std::deque<NodeId> CurrentNodes;
     CurrentNodes.push_back(rootNodeId);
     while (!CurrentNodes.empty()){
-        NodeId NextNodeId = CurrentNodes.back();
-        CurrentNodes.pop_back();
+        const NodeId NextNodeId = CurrentNodes.front();
+        CurrentNodes.pop_front();
         for (NodeId neighborId : graph.get_neighbors(NextNodeId)) {
             if (!VisitedNodes[neighborId]){
                 VisitedNodes[neighborId] = true;
-                CurrentNodes.insert(CurrentNodes.begin(), neighborId);
-                BFSTree.AddEdge(NextNodeId, neighborId);
+                CurrentNodes.push_back(neighborId);
+                BFSTree.AddEdge(NextNodeId, neighborId, CheckExistence(false));
             }
         }
     }

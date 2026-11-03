@@ -1,6 +1,8 @@
 // Regression tests for the Phase 1 core fixes of PLAN.md (GraphBase and the derived graph types).
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <random>
 #include <set>
@@ -602,4 +604,74 @@ TEST(CoreHelpers, PathHasOneMoreNodeThanEdges) {
     EXPECT_EQ(SimplePatterns::Path(5).nodes(), 6);
     EXPECT_EQ(SimplePatterns::Path(5).edges(), 5);
     EXPECT_TRUE(GraphFunctions::CheckTree(SimplePatterns::Path(5)));
+}
+
+// ---------------------------------------------------------------- requests of the GED/Hops implementer
+
+TEST(CoreRequests, SizedDataGraphsHaveNodeDataForEveryNode) {
+    // GetNodeData(i) used to read out of bounds for graphs built with T(name, size) (GED example)
+    const UDataGraph circle = SimplePatterns::Circle<UDataGraph>(4);
+    for (NodeId v = 0; v < circle.nodes(); ++v) {
+        EXPECT_TRUE(circle.GetNodeData(v).empty());
+    }
+    UDataGraph labeled("l", 2, {1, 2});
+    labeled.AddNodes(1, {3}, {{7.0}});
+    EXPECT_TRUE(labeled.GetNodeData(1).empty());
+    EXPECT_EQ(labeled.GetNodeData(2), std::vector<double>({7.0}));
+    DDataGraph d("d", (INDEX) 2);
+    d.AddNode(0, {1.5});
+    EXPECT_TRUE(d.GetNodeData(0).empty());
+    EXPECT_EQ(d.GetNodeData(2), std::vector<double>({1.5}));
+    DDataGraph dl("dl", 2, {4, 5});
+    EXPECT_TRUE(dl.GetNodeData(1).empty());
+}
+
+TEST(CoreRequests, RowsStaySortedAfterMutatorsAndLoaders) {
+    std::mt19937_64 gen(7);
+    GraphStruct g("g", (INDEX) 30);
+    DGraphStruct d("d", (INDEX) 30);
+    for (int i = 0; i < 400; ++i) {
+        const NodeId u = std::uniform_int_distribution<NodeId>(0, 29)(gen);
+        const NodeId v = std::uniform_int_distribution<NodeId>(0, 29)(gen);
+        g.AddEdge(u, v, i % 3 == 0 ? CheckExistence(false) : CheckExistence(true));
+        d.AddEdge(u, v);
+        if (i % 5 == 0) {
+            g.RemoveEdge(v, u);
+            d.RemoveEdge(u, v);
+        }
+    }
+    g.AddNodes(3);
+    g.RemoveNode(31);
+    for (const GraphStruct* graph : {static_cast<const GraphStruct*>(&g), static_cast<const GraphStruct*>(&d)}) {
+        for (NodeId v = 0; v < graph->nodes(); ++v) {
+            ASSERT_TRUE(std::is_sorted(graph->get_neighbors(v).begin(), graph->get_neighbors(v).end()));
+        }
+    }
+}
+
+TEST(CoreRequests, DirectedBFSTree) {
+    GraphStruct g = SimplePatterns::Path(5);
+    const DGraphStruct tree = DGraphStruct::GetBFSTree(g, 2);
+    EXPECT_EQ(tree.edges(), 5);
+    EXPECT_TRUE(tree.IsEdge(2, 1));
+    EXPECT_TRUE(tree.IsEdge(2, 3));
+    EXPECT_TRUE(tree.IsEdge(3, 4));
+    EXPECT_FALSE(tree.IsEdge(1, 2));
+    EXPECT_TRUE(GraphFunctions::CheckTree(tree));
+    EXPECT_THROW(DGraphStruct::GetBFSTree(g, 9), std::out_of_range);
+}
+
+TEST(CoreRequests, GmlLabelsAreKeyedByNodeId) {
+    const std::string out = libgraph_test::OutDir("CoreRequests_Gml");
+    {
+        std::ofstream gml(out + "g.gml");
+        gml << "graph [\n  node [\n    id 7\n    label \"3\"\n  ]\n  node [ id 2 label \"5\" ]\n"
+               "  edge [\n    source 7\n    target 2\n    label \"99\"\n  ]\n]\n";
+    }
+    labels_from_gml(out + "g.gml", out + "g.labels");
+    std::ifstream labels(out + "g.labels");
+    const std::string text((std::istreambuf_iterator<char>(labels)), std::istreambuf_iterator<char>());
+    // the edge label used to be written as a node label, with a running counter instead of the id
+    EXPECT_EQ(text, "7 3\n2 5\n");
+    EXPECT_THROW(labels_from_gml(out + "missing.gml", out + "x.labels"), std::runtime_error);
 }
