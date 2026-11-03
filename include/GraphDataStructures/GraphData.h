@@ -63,106 +63,73 @@ void GraphData<T>::LoadBGF(std::vector<T> &graphs, const std::string &graphPath,
 
 template<typename T>
 void GraphData<T>::LoadGRAPHLIST(std::vector<T> &graphs, const std::string &graphPath, const std::string& datasetName) {
-    // Format: First line: number of graphs
-    // For each graph:
-    // Line with number of nodes
-    // Line with node labels (space separated)
-    // Lines with edges: nodeA nodeB edgeLabel (space separated)
-    NodeId src;
-    NodeId dest;
-    std::string a, b, c;
-    std::string line;
+    // Format: first line: number of graphs; per graph: a line with the number of nodes n, a line with the
+    // n node labels, then one "nodeA nodeB edgeLabel" line per edge until the next node-count line or EOF.
+    // Parsed as a state machine over the non-blank lines (blank lines used to drop or misparse graphs).
     std::ifstream infile(graphPath);
-    std::vector<std::pair<INDEX, INDEX>> graphEdges;
-    Labels edgeLabels;
-    std::set<INDEX> graphNodeIds;
-    std::unordered_map<INDEX, INDEX> originalIdsToNodeIds;
-    Labels nodeLabels;
-    unsigned int num_nodes = 0;
-    unsigned int num_edges = 0;
-    int graph_counter = 0;
-    std::getline(infile, line);
-    int total_graphs = std::stoi(line);
-    graphs.reserve(total_graphs);
-    while (graphs.size() < total_graphs) {
-        // show progress every 10 graphs
-        if (graph_counter % 100 == 0) {
-            std::cout << "Loading graph " << graph_counter + 1 << " / " << total_graphs << std::endl;
+    if (!infile) {
+        throw std::runtime_error("LoadGRAPHLIST: cannot open " + graphPath);
+    }
+    std::vector<std::vector<std::string>> lines;
+    std::string line;
+    while (std::getline(infile, line)) {
+        std::istringstream iss(line);
+        std::vector<std::string> tokens;
+        std::string token;
+        while (iss >> token) {
+            tokens.push_back(token);
         }
-        graphEdges.clear();
-        nodeLabels.clear();
-        edgeLabels.clear();
-        graphNodeIds.clear();
-        originalIdsToNodeIds.clear();
+        if (!tokens.empty()) {
+            lines.push_back(std::move(tokens));
+        }
+    }
+    auto fail = [&graphPath](const std::string& what) {
+        throw std::runtime_error("LoadGRAPHLIST: " + what + " in " + graphPath);
+    };
+    std::size_t pos = 0;
+    if (lines.empty() || lines[0].size() != 1) {
+        fail("missing number of graphs");
+    }
+    const INDEX total_graphs = LoadSave::ParseIndex(lines[pos++][0], graphPath);
+    graphs.reserve(graphs.size() + total_graphs);
+    for (INDEX graph_counter = 0; graph_counter < total_graphs; ++graph_counter) {
+        if (pos >= lines.size() || lines[pos].size() != 1) {
+            fail("missing node count of graph " + std::to_string(graph_counter));
+        }
+        const INDEX num_nodes = LoadSave::ParseIndex(lines[pos++][0], graphPath);
+        Labels nodeLabels;
+        if (num_nodes > 0) {
+            if (pos >= lines.size() || lines[pos].size() != num_nodes) {
+                fail("expected " + std::to_string(num_nodes) + " node labels for graph " + std::to_string(graph_counter));
+            }
+            for (const auto& token : lines[pos++]) {
+                nodeLabels.push_back(LoadSave::ParseIndex(token, graphPath)); // negative labels used to wrap
+            }
+        }
         graphs.emplace_back();
         T& graph = graphs.back();
-        if (num_nodes == 0) {
-            // Read number of nodes
-            std::getline(infile, line);
-            num_nodes = std::stoi(line);
-        }
-        // Read node labels
-        std::getline(infile, line);
-        std::istringstream iss_labels(line);
-        for (unsigned int i = 0; i < num_nodes; ++i) {
-            iss_labels >> a;
-            nodeLabels.emplace_back(std::stoi(a));
-        }
         graph.Init(datasetName + "_" + std::to_string(graph_counter), 0, 0, 1, 1, {"label"}, {"label"});
         std::vector<std::vector<double>> nodeData;
-        for (unsigned int i = 0; i < num_nodes; ++i) {
-            nodeData.emplace_back(std::vector<double>{static_cast<double>(nodeLabels[i])});
+        nodeData.reserve(num_nodes);
+        for (const Label label : nodeLabels) {
+            nodeData.emplace_back(std::vector<double>{static_cast<double>(label)});
         }
         graph.AddNodes(num_nodes, nodeLabels, nodeData);
         graph.SetPath(graphPath);
-        // Read edges until the line has only one entry or is empty
-        num_edges = 0;
-        while (std::getline(infile, line) && !line.empty()) {
-            std::istringstream iss(line);
-            std::vector<std::string> tokens;
-            while (iss >> a) {
-                tokens.emplace_back(a);
+        while (pos < lines.size() && lines[pos].size() != 1) {
+            const auto& tokens = lines[pos++];
+            if (tokens.size() < 3) {
+                fail("short edge line in graph " + std::to_string(graph_counter)); // tokens[2] was read out of range
             }
-            if (tokens.size() == 1) {
-                // Next graph starts, create current graph
-                // add edges
-                int edgeCounter = 0;
-                unsigned int added_edges = 0;
-                for (const auto & edge: graphEdges) {
-                    if (graph.AddEdge(edge.first, edge.second, std::vector<double>{static_cast<double>(edgeLabels[edgeCounter])})){
-                        ++added_edges;
-                    }
-                    ++edgeCounter;
-                }
-                graph.set_edge_num(added_edges);
-                graph.InitLabels();
-                num_nodes = std::stoi(tokens[0]);
-                ++graph_counter;
-                break;
+            const INDEX u = LoadSave::ParseIndex(tokens[0], graphPath);
+            const INDEX v = LoadSave::ParseIndex(tokens[1], graphPath);
+            if (u >= num_nodes || v >= num_nodes) {
+                fail("invalid edge in graph " + std::to_string(graph_counter));
             }
-            graphEdges.emplace_back(std::stoi(tokens[0]), std::stoi(tokens[1]));
-            graphNodeIds.emplace(std::stoi(tokens[0]));
-            graphNodeIds.emplace(std::stoi(tokens[1]));
-            edgeLabels.emplace_back(std::stoi(tokens[2]));
-            ++num_edges;
+            // the edge label is edge data (it used to bind to the check_existence flag)
+            graph.AddEdge(u, v, std::vector<double>{static_cast<double>(LoadSave::ParseIndex(tokens[2], graphPath))});
         }
-        // if end of file reached, add last graph
-        if (infile.eof()) {
-            // Create last graph
-            // add edges
-            int edgeCounter = 0;
-            unsigned int added_edges = 0;
-            for (const auto & edge: graphEdges) {
-                if (graph.AddEdge(edge.first, edge.second, std::vector<double>{static_cast<double>(edgeLabels[edgeCounter])})){
-                    ++added_edges;
-                }
-                ++edgeCounter;
-            }
-            graph.set_edge_num(added_edges);
-            graph.InitLabels();
-        }
-
-        // add edges
+        graph.InitLabels();
     }
 }
 
@@ -207,24 +174,16 @@ void GraphData<T>::LoadAIDS(std::vector<T> &graphs, const std::string &graphPath
                 originalIdsToNodeIds.insert({x, nodeCounter});
                 ++nodeCounter;
             }
-            unsigned int num_edges_duplicates = 0;
+            std::size_t edge_counter = 0; // edge labels belong to the last edges
             for (auto edge: graphEdges) {
-                if (!graph.AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], {})) {
-                    std::cout << "Edge: " << originalIdsToNodeIds[edge.first] << " "
-                              << originalIdsToNodeIds[edge.second] << " has not been added because: " << std::endl;
-                    if (graph.IsEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second])) {
-                        std::cout << "It already exists!" << std::endl;
-                        ++num_edges_duplicates;
-                    }
-                }
-            }
-            if (num_edges_duplicates > 0) {
-                std::cout << num_edges_duplicates << " edges are not added because of duplicates (directed base _graph)!"
-                          << std::endl;
-                std::cout << graphEdges.size() - num_edges_duplicates << " edges are remaining" << std::endl;
+                // the edge label (only the last edge line carries one) is the edge data
+                const std::size_t label_index = edgeLabels.size() + edge_counter;
+                const double edge_label = label_index >= graphEdges.size() ? static_cast<double>(edgeLabels[label_index - graphEdges.size()]) : 0.0;
+                ++edge_counter;
+                graph.AddEdge(originalIdsToNodeIds[edge.first], originalIdsToNodeIds[edge.second], std::vector<double>{edge_label});
             }
 
-            int max_label = *std::max(nodeLabels.begin(), nodeLabels.end());
+            // (a line `*std::max(begin, end)` dereferenced end() here, C2-01)
             graph.SetLabels(&nodeLabels);
             graph.InitLabels();
 
@@ -271,25 +230,29 @@ void GraphData<T>::LoadAIDS(std::vector<T> &graphs, const std::string &graphPath
 
 template<typename T>
 void GraphData<T>::Save(const SaveParams& saveParams) {
-    std::string saveName;
-    if (saveParams.graphPath.empty() && this->graphData.size() > 0) {
-        saveName += this->graphData[0].GetPath();
+    // directory: graphPath, or the directory of the first graph's file; name: Name or "GraphData"
+    namespace fs = std::filesystem;
+    fs::path directory = saveParams.graphPath;
+    if (saveParams.graphPath.empty() && !this->graphData.empty()) {
+        directory = fs::path(this->graphData[0].GetPath());
+        if (!fs::is_directory(directory)) {
+            directory = directory.parent_path();
+        }
     }
-    else{
-        saveName += saveParams.graphPath;
+    fs::path stem = saveParams.Name.empty() ? fs::path("GraphData") : fs::path(saveParams.Name);
+    const std::string stem_extension = stem.extension().string();
+    if (stem_extension == ".bgf" || stem_extension == ".bgfs" || stem_extension == ".edges" || stem_extension == ".bin") {
+        stem.replace_extension(); // only the name's own extension (dotted directories used to be cut off)
     }
-    if (!saveParams.Name.empty()) {
-        saveName += saveParams.Name;
-    }
-    else {
-        saveName += "GraphData";
-    }
-    // remove the .extension from the path if it exists (do not delete relative path .. !!)
-    std::string::size_type first_pos = saveName.find_first_of('.');
-    std::string::size_type last_pos = saveName.find_last_of('.');
-    if (last_pos != std::string::npos && last_pos-first_pos != 1)
-    {
-        saveName = saveName.substr(0, last_pos);
+    const std::string saveName = (directory / stem).string();
+    // never overwrite a file the graphs were loaded from (the default Save() used to, C2-14)
+    for (const auto& graph : this->graphData) {
+        for (const char* ext : {".bgf", ".bgfs"}) {
+            const fs::path target = saveName + ext;
+            if (!graph.GetPath().empty() && fs::exists(target) && fs::exists(graph.GetPath()) && fs::equivalent(target, graph.GetPath())) {
+                throw std::runtime_error("GraphData::Save: refusing to overwrite the input file " + target.string());
+            }
+        }
     }
     int counter;
     switch (saveParams.Format) {
@@ -383,47 +346,24 @@ void GraphData<T>::Load(std::vector<T>& graphs, const std::string &graphPath, Gr
 /// \param extension
 /// \param graphSizes
 /// \param patternNum
+/// Construct a _graph database from a file or a directory of graph files
+/// \param graphPath a single graph file (.bgf/.bgfs: all graphs in it) or a directory
+/// \param labelPath label file (single graph file) or directory with <stem>.labels files
+/// \param searchName only files whose name contains this text (case-insensitive)
+/// \param extension only files with this extension (default: the known graph formats)
+/// \param graphSizes, patternNum only graphs with these sizes, at most patternNum per size
 template<typename T>
 inline GraphData<T>::GraphData(const std::string& graphPath, const std::string& labelPath, const std::string& searchName, const std::string& extension, bool sort, std::set<int>* graphSizes, int patternNum) {
-    std::string ext = extension;
-    std::vector<std::string> files;
-    if (!searchName.empty()){
-        for (const auto &entry: std::filesystem::directory_iterator(graphPath)) {
-            if (entry.is_regular_file()) {
-                files.emplace_back(entry.path().string());
-            }
-        }
-        for (const auto& path : files) {
-            std::string lower_name = searchName;
-            std::transform(lower_name.begin(), lower_name.end(), lower_name.begin(),
-                           [](unsigned char c){ return std::tolower(c); } // correct
-            );
-            std::string path_lower = path;
-            std::transform(path_lower.begin(), path_lower.end(), path_lower.begin(),
-                           [](unsigned char c){ return std::tolower(c); } // correct
-            );
-            if (path_lower.find(lower_name) != std::string::npos){
-                if (ext.empty()){
-                    ext = std::filesystem::path(graphPath).extension().string();
-                }
-                if (ext == ".bgf" || ext == ".bgfs"){
-                    Load(path);
-                }else {
-                    add(graphPath, labelPath, searchName, ext, sort, graphSizes, patternNum);
-                }
-            }
-        }
+    const std::string fileExtension = std::filesystem::path(graphPath).extension().string();
+    if (std::filesystem::is_regular_file(graphPath) && (fileExtension == ".bgf" || fileExtension == ".bgfs") && searchName.empty() &&
+        graphSizes == nullptr) {
+        // keep the order of the graphs in the file (persisted GED results refer to it, K12)
+        Load(graphPath);
+        return;
     }
-    else {
-        if (ext.empty()) {
-            ext = std::filesystem::path(graphPath).extension().string();
-        }
-        if (ext == ".bgf" || ext == ".bgfs") {
-            Load(graphPath);
-        } else {
-            add(graphPath, labelPath, searchName, ext, sort, graphSizes, patternNum);
-        }
-    }
+    // a single non-BGF file used to be passed on as a directory ("Not a directory", A-M1); directories are
+    // listed once (each matching file used to trigger a reload of the whole directory, C2-13)
+    LoadSave::LoadGraphsFromPath(graphPath, labelPath, this->graphData, searchName, extension, sort, graphSizes, patternNum);
 }
 
 /// Construct a _graph database from a _graph path with labels
@@ -515,7 +455,7 @@ inline void GraphData<T>::add(const std::vector<T> &graphs) {
 /// \param withLabels
 template<typename T>
 inline void GraphData<T>::add_graph(const std::string& graphPath, bool withLabels) {
-    this->graphData.emplace_back(graphPath, withLabels);
+    this->graphData.emplace_back(graphPath, LoadOptions{.relabeling = true, .withLabels = withLabels});
 }
 
 

@@ -12,6 +12,7 @@
 #include <vector>
 #include <string>
 #include <set>
+#include <cctype>
 #include <charconv>
 #include <sstream>
 #include <tuple>
@@ -145,38 +146,84 @@ inline void LoadSave::Convert(const std::string &path, GraphFormat Format, const
 template<typename T>
 inline void LoadSave::LoadGraphsFromPath(const std::string& graphPath, const std::string& labelPath, std::vector<T> &graphs, const std::string & searchName, const std::string & extension, const bool sort, std::set<int>* graphSizes, int patternNum)
 {
-    std::unordered_map<INDEX, INDEX> sizesNumMap;
-    if (graphSizes != nullptr) {
-        for (INDEX size : *graphSizes) {
-            sizesNumMap.insert({size, 0});
+    namespace fs = std::filesystem;
+    auto lower = [](std::string text) {
+        std::transform(text.begin(), text.end(), text.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return text;
+    };
+    const std::string lower_name = lower(searchName);
+    const auto is_graph_file = [&](const fs::path& file) {
+        const std::string ext = file.extension().string();
+        if (!extension.empty()) {
+            return ext == extension;
         }
+        return ext == ".bgf" || ext == ".bgfs" || ext == ".bin" || ext == ".edges" || ext == ".txt";
+    };
+    // collect and sort the matching files once
+    std::vector<fs::path> files;
+    if (fs::is_regular_file(graphPath)) {
+        files.emplace_back(graphPath);
+    } else if (fs::is_directory(graphPath)) {
+        for (const auto &entry: fs::directory_iterator(graphPath)) {
+            if (entry.is_regular_file() && is_graph_file(entry.path()) &&
+                (lower_name.empty() || lower(entry.path().filename().string()).find(lower_name) != std::string::npos) &&
+                (labelPath.empty() || !fs::equivalent(entry.path(), labelPath))) {
+                files.emplace_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+    } else {
+        throw std::runtime_error("LoadGraphsFromPath: " + graphPath + " does not exist");
     }
-    for (const auto &entry: std::filesystem::directory_iterator(graphPath)) {
-        if (std::filesystem::is_regular_file(entry)) {
-            if (entry.path().extension().string() == extension || extension.empty()) {
-                std::string path = entry.path().string();
-                if (searchName.empty() || path.find(searchName) != std::string::npos) {
-                    T graph(path, LoadOptions{.relabeling = true, .withLabels = true, .labelPath = labelPath});
-                    if (graphSizes == nullptr ||
-                        graphSizes->find(static_cast<int>(graph.nodes())) != graphSizes->end()) {
-                        if (patternNum == -1 || graphSizes == nullptr ||
-                            sizesNumMap[graph.nodes()] < patternNum) {
-                            graphs.emplace_back(graph);
-                            if (graphSizes != nullptr) {
-                                ++sizesNumMap[graph.nodes()];
-                            }
-                            }
-                        }
+    // labels: a directory is searched for <stem>.labels per graph file; a single file is only used
+    // for a single graph file (it used to be applied to every graph, R-05)
+    const bool labelDirectory = !labelPath.empty() && fs::is_directory(labelPath);
+    if (!labelPath.empty() && !labelDirectory && files.size() > 1) {
+        throw std::invalid_argument("LoadGraphsFromPath: one label file " + labelPath + " for " + std::to_string(files.size()) +
+                                    " graph files; pass a directory with <stem>.labels files instead");
+    }
+    std::unordered_map<INDEX, INDEX> sizesNumMap;
+    auto keep = [&](const T& graph) {
+        if (graphSizes != nullptr && graphSizes->find(static_cast<int>(graph.nodes())) == graphSizes->end()) {
+            return false;
+        }
+        if (patternNum != -1 && graphSizes != nullptr) {
+            if (sizesNumMap[graph.nodes()] >= static_cast<INDEX>(patternNum)) {
+                return false;
+            }
+            ++sizesNumMap[graph.nodes()];
+        }
+        return true;
+    };
+    for (const auto& file : files) {
+        const std::string ext = file.extension().string();
+        if (ext == ".bgf" || ext == ".bgfs") {
+            std::vector<T> fileGraphs;
+            ReadBGFGraphs(file.string(), ext, fileGraphs);
+            for (auto& graph : fileGraphs) {
+                if (keep(graph)) {
+                    graphs.emplace_back(std::move(graph));
                 }
             }
+            continue;
+        }
+        std::string labels;
+        if (labelDirectory) {
+            const fs::path candidate = fs::path(labelPath) / (file.stem().string() + ".labels");
+            if (fs::is_regular_file(candidate)) {
+                labels = candidate.string();
+            }
+        } else {
+            labels = labelPath;
+        }
+        T graph(file, LoadOptions{.relabeling = true, .withLabels = !labels.empty(), .labelPath = labels});
+        if (keep(graph)) {
+            graphs.emplace_back(std::move(graph));
         }
     }
     if (sort) {
-        // `T::sort_by_name` may be a dependent nested type (a comparator type).
-        // Use `typename` and brace-init to create a temporary comparator object.
         std::sort(graphs.begin(), graphs.end(), typename T::sort_by_name{});
     }
-
 }
 
 /*

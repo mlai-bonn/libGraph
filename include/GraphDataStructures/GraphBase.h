@@ -256,7 +256,7 @@ struct GraphStruct{
     INDEX GetNumLabels() const{return _labelSet.size();};
 
     void SetPath(const std::string& path){_path = path;};
-    std::string GetPath(){return _path;};
+    std::string GetPath() const {return _path;};
 
     void SetType(GraphType type);
 

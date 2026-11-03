@@ -414,3 +414,85 @@ TEST(IOText, BulkLoadOfAHubKeepsRowsSorted) {
     EXPECT_TRUE(std::is_sorted(g.get_neighbors(0).begin(), g.get_neighbors(0).end()));
     EXPECT_EQ(g.maxDegree, 20000);
 }
+
+// ---------------------------------------------------------------- P-23 / P-24 / P-55: GraphData loading
+
+TEST(IOGraphData, GraphListStateMachine) {
+    const std::string out = libgraph_test::OutDir("IOGraphData_GraphList");
+    // blank lines between and after graphs used to drop or misparse graphs
+    const std::string file = WriteFile(out, "list.txt", "2\n3\n1 2 1\n0 1 5\n1 2 6\n\n2\n\n4 4\n0 1 7\n\n\n");
+    std::vector<UDataGraph> graphs;
+    GraphData<UDataGraph> data;
+    data.LoadGRAPHLIST(graphs, file, "list");
+    ASSERT_EQ(graphs.size(), 2);
+    EXPECT_EQ(graphs[0].nodes(), 3);
+    EXPECT_EQ(graphs[0].edges(), 2);
+    EXPECT_EQ(graphs[0].labels(), Labels({1, 2, 1}));
+    EXPECT_EQ(graphs[0].GetEdgeData(EDGE{2, 1}), std::vector<double>({6.0})); // edge labels are edge data
+    EXPECT_EQ(graphs[1].edges(), 1);
+    EXPECT_EQ(graphs[1].GetNodeData(0), std::vector<double>({4.0}));
+    std::vector<GraphStruct> plain;
+    GraphData<GraphStruct> plain_data;
+    plain_data.LoadGRAPHLIST(plain, file, "list");
+    EXPECT_EQ(plain[0].edges(), 2); // label 0 used to disable the duplicate check, labels were lost
+    std::vector<UDataGraph> broken;
+    EXPECT_THROW(data.LoadGRAPHLIST(broken, WriteFile(out, "short.txt", "1\n2\n0 0\n0 1\n"), "x"), std::runtime_error);
+}
+
+TEST(IOGraphData, DirectoryWithMatchingFilesLoadsEachOnce) {
+    const std::string out = libgraph_test::OutDir("IOGraphData_Directory");
+    WriteFile(out, "foo_a.edges", "0 1\n");
+    WriteFile(out, "foo_b.edges", "0 1\n1 2\n");
+    WriteFile(out, "FOO_c.edges", "0 1\n1 2\n2 3\n");
+    WriteFile(out, "bar.edges", "0 1\n");
+    WriteFile(out, "notes.md", "not a graph");
+    // used to yield 9 graphs (the directory was reloaded once per matching file)
+    const GraphData<GraphStruct> data(out, "", "foo", ".edges");
+    ASSERT_EQ(data.size(), 3);
+    const GraphData<GraphStruct> all(out);
+    EXPECT_EQ(all.size(), 4); // only graph files, no exception for notes.md
+}
+
+TEST(IOGraphData, LabelsArePairedByStem) {
+    const std::string out = libgraph_test::OutDir("IOGraphData_Labels");
+    const std::string graphs = out + "graphs/";
+    const std::string labels = out + "labels/";
+    std::filesystem::create_directories(graphs);
+    std::filesystem::create_directories(labels);
+    WriteFile(graphs, "a.edges", "0 1\n");
+    WriteFile(graphs, "b.edges", "0 1\n1 2\n");
+    WriteFile(labels, "a.labels", "0 5\n1 6\n");
+    WriteFile(labels, "b.labels", "0 7\n1 8\n2 9\n");
+    const GraphData<GraphStruct> data(graphs, labels);
+    ASSERT_EQ(data.size(), 2);
+    EXPECT_EQ(data.graphData[0].labels(), Labels({5, 6}));
+    EXPECT_EQ(data.graphData[1].labels(), Labels({7, 8, 9}));
+    // one label file for several graphs used to be applied to all of them
+    EXPECT_THROW(GraphData<GraphStruct>(graphs, labels + "a.labels"), std::invalid_argument);
+}
+
+TEST(IOGraphData, SingleNonBgfFile) {
+    const std::string out = libgraph_test::OutDir("IOGraphData_Single");
+    // used to throw "Not a directory" (A-M1), which broke convert_graphs on its default input
+    const GraphData<GraphStruct> data(WriteFile(out, "one.edges", "0 1\n1 2\n"));
+    ASSERT_EQ(data.size(), 1);
+    EXPECT_EQ(data.graphData[0].edges(), 2);
+}
+
+TEST(IOGraphData, SaveNeverOverwritesTheInput) {
+    const std::string out = libgraph_test::OutDir("IOGraphData_Save");
+    GraphData<GraphStruct> data;
+    data.add(SimplePatterns::Circle(3));
+    data.Save({.graphPath = out, .Name = "MUTAG", .Format = GraphFormat::BGFS});
+    GraphData<GraphStruct> loaded(out + "MUTAG.bgfs");
+    ASSERT_EQ(loaded.size(), 1);
+    // the default Save() used to write MUTAG.bgfs again (the extension of the input path was stripped)
+    loaded.Save();
+    EXPECT_TRUE(std::filesystem::exists(out + "GraphData.bgfs"));
+    EXPECT_THROW(loaded.Save({.Name = "MUTAG"}), std::runtime_error);
+    // a dotted directory is kept (results/v1.2/X used to become results/v1)
+    const std::string dotted = out + "v1.2/";
+    std::filesystem::create_directories(dotted);
+    data.Save({.graphPath = dotted, .Name = "X", .Format = GraphFormat::BGF});
+    EXPECT_TRUE(std::filesystem::exists(dotted + "X.bgf"));
+}
