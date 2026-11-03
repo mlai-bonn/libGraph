@@ -626,3 +626,83 @@ TEST(P40DfsSubgraph, DeleteThroughBasePointer) {
     generator->generate(sub, 0, false);
     EXPECT_EQ(sub.edges(), 5u);
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// P-33: OuterPlanarSubgraphMitchell
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(P33Mitchell, OuterplanarInputsAreKeptCompletely) {
+    // the two reported cases: a maximal outerplanar fan (kept 4 of 9 edges, two not in G) and two triangles joined
+    // by a bridge (kept 1 of 7 edges)
+    GraphStruct fan = FromEdges(6, {{0, 1}, {1, 2}, {2, 3}, {3, 4}, {4, 5}, {5, 0}, {0, 2}, {0, 3}, {0, 4}});
+    GraphStruct triangles = FromEdges(6, {{0, 1}, {1, 2}, {2, 0}, {2, 3}, {3, 4}, {4, 5}, {5, 3}});
+    for (GraphStruct *g: {&fan, &triangles}) {
+        OuterPlanarSubgraphMitchell mitchell(*g);
+        for (int seed = 0; seed < 10; ++seed) {
+            GraphStruct sub;
+            mitchell.generate(sub, seed, false);
+            EXPECT_EQ(EdgeList(sub), EdgeList(*g)) << "seed " << seed;
+        }
+    }
+}
+
+TEST(P33Mitchell, RandomGraphsGiveMaximalOuterplanarSubgraphs) {
+    std::mt19937_64 gen(77);
+    for (int trial = 0; trial < 150; ++trial) {
+        const INDEX n = std::uniform_int_distribution<INDEX>(1, 20)(gen);
+        GraphStruct g = RandomGraph(n, std::uniform_int_distribution<INDEX>(0, 4 * n)(gen), gen);
+        OuterPlanarSubgraphMitchell mitchell(g);
+        GraphStruct sub;
+        mitchell.generate(sub, trial, false);
+        ASSERT_TRUE(IsSpanningSubgraph(g, sub)) << "edges not in G, trial " << trial;
+        EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(sub)) << "trial " << trial;
+        std::vector<NodePair> missing;
+        EXPECT_TRUE(GraphAlgorithms::IsMaximalOuterplanarSubgraph(g, sub, missing)) << "trial " << trial;
+        // same components as G: a spanning forest is always kept
+        std::vector<bool> visited;
+        std::vector<std::vector<NodeId>> cc;
+        GraphAlgorithms::GetConnectedComponents(g, cc, visited);
+        EXPECT_GE(sub.edges(), n - cc.size()) << "trial " << trial;
+    }
+}
+
+TEST(P33Mitchell, RepeatedCallsAreIndependentAndDeterministic) {
+    GraphStruct g = SimplePatterns::ErdosRenyi(30, 80, 2, true);
+    OuterPlanarSubgraphMitchell mitchell(g);
+    GraphStruct a, b, c;
+    mitchell.generate(a, 5, false);
+    mitchell.generate(c, 6, false);
+    mitchell.generate(b, 5, false);
+    EXPECT_EQ(EdgeList(a), EdgeList(b));
+    OuterPlanarSubgraphMitchell other(g);
+    GraphStruct d;
+    other.generate(d, 5, false);
+    EXPECT_EQ(EdgeList(a), EdgeList(d));
+    // a non-empty output graph is reset
+    GraphStruct dirty = SimplePatterns::Circle(30);
+    mitchell.generate(dirty, 5, false);
+    EXPECT_EQ(EdgeList(dirty), EdgeList(a));
+    // through the base class interface
+    std::vector<GraphStruct> subgraphs;
+    mitchell.subgraphs(3, subgraphs, 1);
+    ASSERT_EQ(subgraphs.size(), 3u);
+    for (auto &s: subgraphs) {
+        EXPECT_TRUE(IsSpanningSubgraph(g, s));
+        EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(s));
+    }
+}
+
+TEST(P33Mitchell, EmptyAndDisconnectedGraphs) {
+    GraphStruct empty;
+    OuterPlanarSubgraphMitchell mitchell(empty);
+    GraphStruct sub("x", (INDEX) 4);
+    mitchell.generate(sub, 0, false);
+    EXPECT_EQ(sub.nodes(), 0u);
+    // K4 + an isolated node + a triangle
+    GraphStruct g = FromEdges(8, {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}, {5, 6}, {6, 7}, {7, 5}});
+    OuterPlanarSubgraphMitchell m2(g);
+    m2.generate(sub, 0, false);
+    EXPECT_EQ(sub.nodes(), 8u);
+    EXPECT_EQ(sub.edges(), 5u + 3u) << "K4 minus one edge is maximal outerplanar; the triangle is kept";
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(sub));
+}

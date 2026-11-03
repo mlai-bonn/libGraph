@@ -16,7 +16,6 @@
 #include "Graph/SpanningTrees.h"
 #include "Graph/OuterplanarSubgraph.h"
 #include "Graph/OuterplanarSubgraphDFS.h"
-// EXPERIMENTAL: OuterPlanarSubgraphMitchell::generate is quarantined (PLAN.md P-33)
 #include "Graph/OuterplanarSubgraphMitchell.h"
 
 #endif //GOOGLE_TESTS_ALGORITHMS_H
