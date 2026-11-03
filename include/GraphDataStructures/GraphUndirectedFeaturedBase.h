@@ -62,6 +62,7 @@ struct UDataGraph : GraphStruct{
     // Graph manipulation (functions that change the underlying graph data)
     // Nodes
     void RelabelNode(NodeId nodeId, Label newLabel) override;
+    void Reset(INDEX size) override;
     void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData) override;
 
     // Edges
@@ -369,6 +370,12 @@ inline void UDataGraph::set_edge_data_names(const std::unordered_map<std::string
     this->_edge_data_size = (int) edgeDataNames.size();
 }
 
+inline void UDataGraph::Reset(const INDEX size) {
+    GraphStruct::Reset(size);
+    this->_node_data.assign(size, {});
+    this->_edge_data.clear();
+}
+
 inline void UDataGraph::on_nodes_added(const INDEX number, const std::vector<std::vector<double>>& nodeData) {
     // node data: one entry per node (empty data for nodes added without data)
     this->_node_data.resize(this->nodes() - number);
@@ -397,9 +404,13 @@ inline bool UDataGraph::AddEdge(const NodeId source, const NodeId destination, c
 
 inline bool UDataGraph::AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData,
                                 bool check_existence) {
+    // check first, so that a rejected (duplicate) edge keeps its data
+    if (check_existence && this->IsEdge(source, destination)) {
+        return false;
+    }
+    GraphStruct::AddEdge(source, destination, false);
     add_edge_data(EDGE{source, destination}, edgeData);
-    return GraphStruct::AddEdge(source, destination);
-
+    return true;
 }
 
 inline bool UDataGraph::AddEdge(const std::pair<NodeId, NodeId> &edge, const std::vector<double> &edgeData,
@@ -408,9 +419,16 @@ inline bool UDataGraph::AddEdge(const std::pair<NodeId, NodeId> &edge, const std
 }
 
 inline bool UDataGraph::RemoveEdge(const NodeId source, const NodeId destination) {
-    this->_edge_data[source].erase(destination);
-    this->_edge_data[destination].erase(source);
-    return GraphStruct::RemoveEdge(source, destination);
+    if (!GraphStruct::RemoveEdge(source, destination)) {
+        return false;
+    }
+    if (const auto it = this->_edge_data.find(source); it != this->_edge_data.end()) {
+        it->second.erase(destination);
+    }
+    if (const auto it = this->_edge_data.find(destination); it != this->_edge_data.end()) {
+        it->second.erase(source);
+    }
+    return true;
 }
 
 inline bool UDataGraph::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
@@ -418,6 +436,9 @@ inline bool UDataGraph::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
 }
 
 inline void UDataGraph::RelabelEdge(const NodeId source, const NodeId destination, const std::vector<double> &edgeData) {
+    if (!this->IsEdge(source, destination)) {
+        return; // no phantom data for edges that do not exist
+    }
     // undirected: the edge data is stored for both orientations
     add_edge_data(EDGE{source, destination}, edgeData);
     GraphStruct::RelabelEdge(source, destination, edgeData);

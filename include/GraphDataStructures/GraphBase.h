@@ -621,6 +621,28 @@ protected:
      */
     virtual void on_node_removed(NodeId nodeId) {}
 
+    /**
+     * Invalidates every cached value that is derived from the adjacency (connectivity, ...).
+     * Called by every mutator of the graph structure.
+     */
+    void invalidate_derived() {
+        this->_checked_connected = false;
+        this->_is_connected = false;
+    }
+
+    /// Throws std::out_of_range unless node < nodes().
+    void check_node(NodeId node, const char* where) const {
+        if (node >= this->nodes()) {
+            throw std::out_of_range(std::string(where) + ": node " + std::to_string(node) + " does not exist (graph has " +
+                                    std::to_string(this->nodes()) + " nodes)");
+        }
+    }
+
+    /// Inserts value into the sorted vector nodes, keeping it sorted.
+    static void insert_sorted(Nodes& nodes, NodeId value) {
+        nodes.insert(std::upper_bound(nodes.begin(), nodes.end(), value), value);
+    }
+
     /// The single implementation behind all AddNode(s) overloads.
     INDEX add_nodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData);
 
@@ -826,28 +848,22 @@ inline Nodes &GraphStruct::neighbors(const NodeId nodeId) {
 /// \param check_existence
 /// \return
 inline bool GraphStruct::AddEdge(NodeId source, NodeId destination, const bool check_existence) {
-    if (!check_existence || !IsEdge(source, destination)){
-        this->_graph[source].emplace_back(destination);
-        INDEX ElementId = static_cast<INDEX>(this->_graph[source].size()) - 1;
-        while (ElementId > 0 && this->_graph[source][ElementId] < this->_graph[source][ElementId - 1]){
-            std::swap(this->_graph[source][ElementId], this->_graph[source][ElementId - 1]);
-            --ElementId;
-        }
-
-        this->_graph[destination].emplace_back(source);
-        ElementId = static_cast<INDEX>(this->_graph[destination].size()) - 1;
-        while (ElementId > 0 && this->_graph[destination][ElementId] < this->_graph[destination][ElementId - 1]){
-            std::swap(this->_graph[destination][ElementId], this->_graph[destination][ElementId - 1]);
-            --ElementId;
-        }
-        this->_checked_connected = false;
-        ++this->_edges;
-        ++this->_degrees[source];
-        ++this->_degrees[destination];
-        this->maxDegree = std::max(this->maxDegree, static_cast<int>(std::max(this->degree(source), this->degree(destination))));
-        return true;
+    check_node(source, "AddEdge");
+    check_node(destination, "AddEdge");
+    if (check_existence && IsEdge(source, destination)) {
+        return false;
     }
-    return false;
+    // self-loops are stored once (one entry in the neighbor list) and counted once
+    insert_sorted(this->_graph[source], destination);
+    ++this->_degrees[source];
+    if (source != destination) {
+        insert_sorted(this->_graph[destination], source);
+        ++this->_degrees[destination];
+    }
+    ++this->_edges;
+    this->maxDegree = std::max(this->maxDegree, static_cast<int>(std::max(this->_graph[source].size(), this->_graph[destination].size())));
+    this->invalidate_derived();
+    return true;
 }
 
 /// Add an edge to an undirected _graph
@@ -893,6 +909,7 @@ inline void GraphStruct::set_graph(const std::vector<Nodes> &nodes) {
         this->_edges += neighbors.size();
     }
     this->_edges /= 2;
+    this->invalidate_derived();
     this->sortNeighborIds();
 }
 
@@ -1103,7 +1120,7 @@ inline void GraphStruct::Save(const SaveParams& saveParams) {
             INDEX Src = 0;
             for (auto const &edges: this->_graph) {
                 for (auto Dst: edges) {
-                    if (Dst > Src) {
+                    if (Dst >= Src) { // self-loops are stored once
                         Out.write((char *) (&Src), sizeof(INDEX));
                         Out.write((char *) (&Dst), sizeof(INDEX));
                     }
@@ -1127,7 +1144,7 @@ inline void GraphStruct::Save(const SaveParams& saveParams) {
             bool FirstLine = true;
             for (auto const &edges: this->_graph) {
                 for (auto Dst: edges) {
-                    if (Dst > Src) {
+                    if (Dst >= Src) { // self-loops are stored once
                         if (!FirstLine) {
                             Out << "\n";
                         }
@@ -1403,9 +1420,9 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                 In.read((char *) (&Dst), sizeof(INDEX));
                 if (this->_graph.size() > std::max(Src, Dst)) {
                     this->_graph[Src].emplace_back(Dst);
-                    this->_graph[Dst].emplace_back(Src);
-                } else {
-                    INDEX x = std::max(Src, Dst);
+                    if (Src != Dst) {
+                        this->_graph[Dst].emplace_back(Src);
+                    }
                 }
             }
             this->_degrees = std::vector<INDEX>(nodes(), 0);
@@ -1760,7 +1777,7 @@ inline void GraphStruct::Save_0(const std::string &graphPath, GraphFormat Format
             INDEX Src = 0;
             for (auto const &edges: this->_graph) {
                 for (auto Dst: edges) {
-                    if (Dst > Src) {
+                    if (Dst >= Src) { // self-loops are stored once
                         Out.write((char *) (&Src), sizeof(INDEX));
                         Out.write((char *) (&Dst), sizeof(INDEX));
                     }
@@ -1785,7 +1802,7 @@ inline void GraphStruct::Save_0(const std::string &graphPath, GraphFormat Format
             bool FirstLine = true;
             for (auto const &edges: this->_graph) {
                 for (auto Dst: edges) {
-                    if (Dst > Src) {
+                    if (Dst >= Src) { // self-loops are stored once
                         if (!FirstLine) {
                             Out << "\n";
                         }
@@ -1971,7 +1988,7 @@ inline void GraphStruct::WriteEdges(std::ofstream& Out, const SaveParams &savePa
     INDEX Src = 0;
     for (auto const &edges: this->_graph) {
         for (auto Dst: edges) {
-            if (Dst > Src) {
+            if (Dst >= Src) { // self-loops are stored once
                 if (saveParams.Format == GraphFormat::BGF) {
                     Out.write((char *) (&Src), sizeof(INDEX));
                     Out.write((char *) (&Dst), sizeof(INDEX));
@@ -1995,6 +2012,12 @@ inline void GraphStruct::WriteEdges(std::ofstream& Out, const SaveParams &savePa
 inline bool GraphStruct::GetConnectivity() {
     if (this->_checked_connected) {
         return this->_is_connected;
+    }
+    // the graph with no nodes is treated as not connected (and used to read out of bounds here)
+    if (this->nodes() == 0) {
+        this->_is_connected = false;
+        this->_checked_connected = true;
+        return false;
     }
 
     std::vector<INDEX> reachability = std::vector<INDEX>(this->nodes(), -1);
@@ -2041,8 +2064,7 @@ inline INDEX GraphStruct::add_nodes(const INDEX number, const std::vector<Label>
     } else if (!this->_labels.empty()) {
         this->_labels.resize(this->nodes(), 0); // default label 0
     }
-    // if nodes are added the _graph is not connected anymore
-    this->_is_connected = false;
+    this->invalidate_derived();
     this->on_nodes_added(number, nodeData);
     this->update_graph_struct();
     return static_cast<INDEX>(this->_graph.size()) - 1;
@@ -2096,6 +2118,7 @@ inline bool GraphStruct::RemoveNode(const NodeId nodeId) {
     if (!this->_labels.empty()) {
         this->_labels.erase(this->_labels.begin() + static_cast<std::ptrdiff_t>(nodeId));
     }
+    this->invalidate_derived();
     this->on_node_removed(nodeId);
     this->update_graph_struct();
     return true;
@@ -2140,18 +2163,27 @@ inline bool GraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge) {
 
 
 inline bool GraphStruct::RemoveEdge(NodeId source, NodeId destination) {
-    auto it_source = std::find(this->_graph[source].begin(), this->_graph[source].end(), destination);
-    auto it_destination = std::find(this->_graph[destination].begin(), this->_graph[destination].end(), source);
-    if (it_source != this->_graph[source].end() && it_destination != this->_graph[destination].end()) {
-        this->_graph[source].erase(it_source);
-        this->_graph[destination].erase(it_destination);
-        --_degrees[source];
-        --_degrees[destination];
-        --this->_edges;
-        this->_checked_connected = false;
-        return true;
+    check_node(source, "RemoveEdge");
+    check_node(destination, "RemoveEdge");
+    Nodes& source_neighbors = this->_graph[source];
+    const auto it_source = std::lower_bound(source_neighbors.begin(), source_neighbors.end(), destination);
+    if (it_source == source_neighbors.end() || *it_source != destination) {
+        return false;
     }
-    return false;
+    if (source != destination) {
+        Nodes& destination_neighbors = this->_graph[destination];
+        const auto it_destination = std::lower_bound(destination_neighbors.begin(), destination_neighbors.end(), source);
+        if (it_destination == destination_neighbors.end() || *it_destination != source) {
+            return false;
+        }
+        destination_neighbors.erase(it_destination);
+        --this->_degrees[destination];
+    }
+    source_neighbors.erase(it_source);
+    --this->_degrees[source];
+    --this->_edges;
+    this->invalidate_derived();
+    return true;
 }
 
 inline bool GraphStruct::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
@@ -2163,15 +2195,16 @@ inline bool GraphStruct::RemoveEdge(const EdgeIterator &edge) {
 }
 
 inline void GraphStruct::Reset(const INDEX size) {
-    this->_graph.resize(size);
-    this->_degrees.resize(size);
+    // an empty (unlabeled) graph with `size` nodes; derived types reset their own tables in their override
+    this->_graph.assign(size, Nodes());
+    this->_degrees.assign(size, 0);
     this->_nodes = size;
     this->_edges = 0;
-
-    for (int i = 0; i < this->nodes(); ++i) {
-        this->_graph[i].clear();
-        this->_degrees[i] = 0;
-    }
+    this->maxDegree = 0;
+    this->_labels.clear();
+    this->IdsToOriginalIds.clear();
+    this->update_node_label_information();
+    this->invalidate_derived();
 }
 
 

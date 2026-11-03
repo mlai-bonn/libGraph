@@ -39,6 +39,7 @@ struct DGraphStruct : public GraphStruct {
 
     void ReadNodeFeatures(double value, INDEX pos, const std::string& nodeFeatureName) override;
     void WriteEdges(std::ofstream& Out,const SaveParams& saveParams) override;
+    void Reset(INDEX size) override;
 
 
     bool IsEdge(NodeId source, NodeId destination) const override;
@@ -117,22 +118,21 @@ inline INDEX DGraphStruct::out_degree(NodeId node) {
 /// \param check_existence
 /// \return
 inline bool DGraphStruct::AddEdge(const NodeId source, NodeId destination, const bool check_existence) {
-    if (!check_existence || !IsEdge(source, destination)){
-        this->_graph[source].emplace_back(destination);
-        NodeId ElementId = (NodeId) this->_graph[source].size() - 1;
-        while (ElementId > 0 && this->_graph[source][ElementId] < this->_graph[source][ElementId - 1]){
-            std::swap(this->_graph[source][ElementId], this->_graph[source][ElementId - 1]);
-            --ElementId;
-        }
-        ++this->_edges;
-        ++this->_in_degrees[destination];
-        ++this->_out_degrees[source];
-        ++this->_degrees[destination];
-        ++this->_degrees[source];
-        this->maxDegree = std::max(this->maxDegree, static_cast<int>(std::max(this->degree(source), this->degree(destination))));
-        return true;
+    check_node(source, "AddEdge");
+    check_node(destination, "AddEdge");
+    if (check_existence && IsEdge(source, destination)) {
+        return false;
     }
-    return false;
+    insert_sorted(this->_graph[source], destination);
+    ++this->_edges;
+    ++this->_in_degrees[destination];
+    ++this->_out_degrees[source];
+    // _degrees counts in- plus out-arcs (a loop counts twice, like in- and out-degree)
+    ++this->_degrees[destination];
+    ++this->_degrees[source];
+    this->maxDegree = std::max(this->maxDegree, static_cast<int>(std::max(this->degree(source), this->degree(destination))));
+    this->invalidate_derived();
+    return true;
 }
 
 inline bool DGraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const bool check_existence) {
@@ -140,16 +140,21 @@ inline bool DGraphStruct::AddEdge(const std::pair<NodeId, NodeId> &edge, const b
 }
 
 inline bool DGraphStruct::RemoveEdge(const NodeId source, const NodeId destination) {
-    if (const auto it_source = std::ranges::find(this->_graph[source], destination); it_source != this->_graph[source].end()) {
-        this->_graph[source].erase(it_source);
-        --_degrees[source];
-        --_degrees[destination];
-        --this->_in_degrees[destination];
-        --this->_out_degrees[source];
-        --this->_edges;
-        return true;
+    check_node(source, "RemoveEdge");
+    check_node(destination, "RemoveEdge");
+    Nodes& out = this->_graph[source];
+    const auto it_source = std::lower_bound(out.begin(), out.end(), destination);
+    if (it_source == out.end() || *it_source != destination) {
+        return false;
     }
-    return false;
+    out.erase(it_source);
+    --_degrees[source];
+    --_degrees[destination];
+    --this->_in_degrees[destination];
+    --this->_out_degrees[source];
+    --this->_edges;
+    this->invalidate_derived();
+    return true;
 }
 
 inline bool DGraphStruct::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
@@ -170,6 +175,9 @@ inline bool DGraphStruct::IsEdge(NodeId source, NodeId destination) const {
 /// \param directed
 /// \return
 inline bool DGraphStruct::edge(NodeId source, NodeId destination, bool directed) const {
+    if (source >= this->nodes() || destination >= this->nodes()) {
+        return false;
+    }
     if (directed){
         return std::binary_search(this->_graph[source].begin(), this->_graph[source].end(), destination);
     }
@@ -451,6 +459,12 @@ inline void DGraphStruct::Init(const std::string &name, int size, int edges, int
     //Create _graph
     this->_in_degrees.resize(_nodes);
     this->_out_degrees.resize(_nodes);
+}
+
+inline void DGraphStruct::Reset(const INDEX size) {
+    GraphStruct::Reset(size);
+    this->_in_degrees.assign(size, 0);
+    this->_out_degrees.assign(size, 0);
 }
 
 inline void DGraphStruct::on_nodes_added(INDEX, const std::vector<std::vector<double>>&) {

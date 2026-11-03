@@ -108,7 +108,7 @@ TEST(CoreNodeMutation, DirectedAddNodesGrowsInOutDegrees) {
 }
 
 TEST(CoreNodeMutation, RandomMutationSequenceKeepsInvariants) {
-    constexpr bool kWithSelfLoops = false;
+    constexpr bool kWithSelfLoops = true; // P-16: self-loops are stored and counted once
     std::mt19937_64 gen(42);
     GraphStruct g("g", 4, {0, 1, 2, 3});
     for (int step = 0; step < 2000; ++step) {
@@ -142,4 +142,112 @@ TEST(CoreNodeMutation, RandomMutationSequenceKeepsInvariants) {
         }
         ASSERT_EQ(half_edges, 2 * g.edges() - self_loops);
     }
+}
+
+// ---------------------------------------------------------------- P-14: derived caches are invalidated
+
+TEST(CoreConnectivity, CacheFollowsMutations) {
+    GraphStruct g("g", (INDEX) 3);
+    EXPECT_FALSE(g.GetConnectivity());
+    g.AddEdge(0, 1);
+    g.AddEdge(1, 2);
+    EXPECT_TRUE(g.GetConnectivity());
+    g.RemoveEdge(1, 2);
+    EXPECT_FALSE(g.GetConnectivity());
+    g.AddEdge(1, 2);
+    EXPECT_TRUE(g.GetConnectivity());
+    g.AddNode();
+    EXPECT_FALSE(g.GetConnectivity());
+    EXPECT_TRUE(g.RemoveNode(3)); // used to keep the stale "not connected"
+    EXPECT_TRUE(g.GetConnectivity());
+    g.Reset(2);
+    EXPECT_FALSE(g.GetConnectivity());
+}
+
+TEST(CoreConnectivity, EmptyGraph) {
+    GraphStruct g; // used to read reachability[0] out of bounds
+    EXPECT_FALSE(g.GetConnectivity());
+    GraphStruct one("one", (INDEX) 1);
+    EXPECT_TRUE(one.GetConnectivity());
+}
+
+TEST(CoreConnectivity, ResetClearsEverything) {
+    GraphStruct g("g", 3, {1, 2, 3});
+    g.AddEdge(0, 1);
+    g.Reset(4);
+    EXPECT_EQ(g.nodes(), 4);
+    EXPECT_EQ(g.edges(), 0);
+    EXPECT_TRUE(g.labels().empty());
+    EXPECT_EQ(g.labelType, LABEL_TYPE::UNLABELED);
+    EXPECT_EQ(g.maxDegree, 0);
+    DGraphStruct d("d", (INDEX) 2);
+    d.AddEdge(0, 1);
+    d.Reset(3);
+    EXPECT_EQ(d.in_degree(1), 0);
+    EXPECT_TRUE(d.AddEdge(2, 1));
+}
+
+// ---------------------------------------------------------------- P-16: AddEdge / RemoveEdge robustness
+
+TEST(CoreEdges, OutOfRangeIdsThrow) {
+    GraphStruct g("g", (INDEX) 3);
+    EXPECT_THROW(g.AddEdge(5, 0), std::out_of_range); // used to corrupt the heap
+    EXPECT_THROW(g.RemoveEdge(0, 3), std::out_of_range);
+    EXPECT_FALSE(g.IsEdge(0, 7));
+    DGraphStruct d("d", (INDEX) 2);
+    EXPECT_THROW(d.AddEdge(0, 2), std::out_of_range);
+    EXPECT_FALSE(d.IsEdge(4, 0));
+    EXPECT_EQ(g.edges(), 0);
+}
+
+TEST(CoreEdges, SelfLoopsAreStoredAndCountedOnce) {
+    GraphStruct g("g", (INDEX) 2);
+    EXPECT_TRUE(g.AddEdge(1, 1));
+    EXPECT_FALSE(g.AddEdge(1, 1));
+    EXPECT_EQ(g.edges(), 1);
+    EXPECT_EQ(g.degree(1), 1);
+    EXPECT_EQ(g.get_neighbors(1), Nodes({1}));
+    g.AddEdge(0, 1);
+    int iterated = 0;
+    for (auto e = g.first_edge(); e != g.last_edge(); ++e) {
+        ++iterated;
+    }
+    EXPECT_EQ(iterated, 2);
+    EXPECT_TRUE(g.RemoveEdge(1, 1)); // used to erase through an invalidated iterator
+    EXPECT_EQ(g.edges(), 1);
+    EXPECT_EQ(g.get_neighbors(1), Nodes({0}));
+}
+
+TEST(CoreEdges, SelfLoopRoundTrip) {
+    const std::string out = libgraph_test::OutDir("CoreEdges_SelfLoopRoundTrip");
+    GraphStruct g("loops", (INDEX) 3);
+    g.AddEdge(0, 0);
+    g.AddEdge(0, 1);
+    g.AddEdge(2, 2);
+    for (const auto format : {GraphFormat::BGF, GraphFormat::BGFS, GraphFormat::BINARY}) {
+        g.Save({.graphPath = out, .Name = "loops", .Format = format});
+    }
+    for (const std::string ext : {".bgf", ".bgfs", ".bin"}) {
+        const GraphStruct loaded(out + "loops" + ext);
+        EXPECT_EQ(loaded.edges(), 3) << ext;
+        for (NodeId v = 0; v < 3; ++v) {
+            EXPECT_EQ(loaded.get_neighbors(v), g.get_neighbors(v)) << ext << " node " << v;
+        }
+    }
+}
+
+TEST(CoreEdges, DataGraphDuplicateKeepsDataAndHonoursCheckFlag) {
+    UDataGraph g("u", (INDEX) 2);
+    EXPECT_TRUE(g.AddEdge(0, 1, std::vector<double>{1.0}));
+    // used to overwrite the stored data although the edge was not added (C2-17)
+    EXPECT_FALSE(g.AddEdge(0, 1, std::vector<double>{2.0}));
+    EXPECT_EQ(g.GetEdgeData(EDGE{1, 0}), std::vector<double>({1.0}));
+    EXPECT_EQ(g.edges(), 1);
+    DDataGraph d("d", 2, {0, 0});
+    EXPECT_TRUE(d.AddEdge(0, 1, std::vector<double>{1.0}, true));
+    EXPECT_FALSE(d.AddEdge(0, 1, std::vector<double>{2.0}, true));
+    EXPECT_EQ(d.GetEdgeData(EDGE{0, 1}), std::vector<double>({1.0}));
+    // RelabelEdge on a missing edge does not create phantom data
+    g.RelabelEdge(0, 0, std::vector<double>{9.0});
+    EXPECT_THROW(g.GetEdgeData(EDGE{0, 0}), std::out_of_range);
 }

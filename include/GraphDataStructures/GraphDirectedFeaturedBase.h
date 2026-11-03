@@ -50,6 +50,7 @@ struct DDataGraph : DGraphStruct{
     // Graph manipulation (functions that change the underlying graph data)
     // Nodes
     void RelabelNode(NodeId nodeId, Label newLabel) override;
+    void Reset(INDEX size) override;
     void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData) override;
 
     // Edges
@@ -346,6 +347,12 @@ inline void DDataGraph::set_edge_data_names(const std::unordered_map<std::string
     this->_edge_data_size = (int) edgeDataNames.size();
 }
 
+inline void DDataGraph::Reset(const INDEX size) {
+    DGraphStruct::Reset(size);
+    this->_node_data.assign(size, {});
+    this->_edge_data.clear();
+}
+
 inline void DDataGraph::on_nodes_added(const INDEX number, const std::vector<std::vector<double>>& nodeData) {
     DGraphStruct::on_nodes_added(number, nodeData);
     this->_node_data.resize(this->nodes() - number);
@@ -371,9 +378,13 @@ inline void DDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel, c
 
 inline bool DDataGraph::AddEdge(NodeId source, NodeId destination, const std::vector<double>& edgeData,
     bool check_existence) {
+    // check first, so that a rejected (duplicate) edge keeps its data
+    if (check_existence && this->IsEdge(source, destination)) {
+        return false;
+    }
+    DGraphStruct::AddEdge(source, destination, false);
     add_edge_data(EDGE{source, destination}, edgeData);
-    return DGraphStruct::AddEdge(source, destination);
-
+    return true;
 }
 
 inline bool DDataGraph::AddEdge(const std::pair<NodeId, NodeId> &edge, const std::vector<double> &edgeData,
@@ -382,8 +393,13 @@ inline bool DDataGraph::AddEdge(const std::pair<NodeId, NodeId> &edge, const std
 }
 
 inline bool DDataGraph::RemoveEdge(const NodeId source, const NodeId destination) {
-    this->_edge_data[source].erase(destination);
-    return DGraphStruct::RemoveEdge(source, destination);
+    if (!DGraphStruct::RemoveEdge(source, destination)) {
+        return false;
+    }
+    if (const auto it = this->_edge_data.find(source); it != this->_edge_data.end()) {
+        it->second.erase(destination);
+    }
+    return true;
 }
 
 inline bool DDataGraph::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
@@ -391,6 +407,9 @@ inline bool DDataGraph::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
 }
 
 inline void DDataGraph::RelabelEdge(const NodeId source, const NodeId destination, const std::vector<double> &edgeData) {
+    if (!this->IsEdge(source, destination)) {
+        return; // no phantom data for arcs that do not exist
+    }
     this->_edge_data[source][destination] = edgeData;
     DGraphStruct::RelabelEdge(source, destination, edgeData);
 }
