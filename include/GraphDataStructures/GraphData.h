@@ -166,7 +166,7 @@ void GraphData<T>::LoadAIDS(std::vector<T> &graphs, const std::string &graphPath
 
             graphs.emplace_back();
             T& graph = graphs.back();
-            //Create _graph
+            //Create graph
             graph.Init(std::to_string(graph_counter), num_nodes, 0,1, 1,{"node_label"}, {"edge_label"});
 
             INDEX nodeCounter = 0;
@@ -273,9 +273,6 @@ void GraphData<T>::Save(const SaveParams& saveParams) {
             Out.close();
             break;
         }
-        case GraphFormat::BINARY:
-            break;
-
         case GraphFormat::EDGES:
             // iterate over all graphs and save them as list of edges
             counter = 0;
@@ -285,20 +282,20 @@ void GraphData<T>::Save(const SaveParams& saveParams) {
                 out_name.append("_id_" + std::to_string(counter) + ".edges");
                 std::ofstream Out(out_name, std::ios::out);
                 for (auto beginEdge = graph.first_edge(); beginEdge != graph.last_edge(); ++beginEdge) {
-                    Out << (*beginEdge).first << " " << (*beginEdge).second << std::endl;
+                    Out << (*beginEdge).first << " " << (*beginEdge).second << '\n';
                 }
                 Out.close();
                 ++counter;
             }
             break;
+        case GraphFormat::BINARY:
         case GraphFormat::PEREGRINE_DATA:
-            break;
         case GraphFormat::PEREGRINE_SMALL:
-            break;
         case GraphFormat::DIMACS:
-            break;
         case GraphFormat::AIDS:
-            break;
+        case GraphFormat::GRAPHLIST:
+            // these used to be silent no-ops
+            throw std::invalid_argument("GraphData::Save: saving several graphs in this format is not supported (use BGF, BGFS or EDGES)");
     }
 }
 
@@ -340,13 +337,13 @@ void GraphData<T>::Load(std::vector<T>& graphs, const std::string &graphPath, Gr
     }
 }
 
-/// Construct a _graph database from a _graph path with labels
+/// Construct a graph database from a graph path with labels
 /// \param graphPath
 /// \param labelPath
 /// \param extension
 /// \param graphSizes
 /// \param patternNum
-/// Construct a _graph database from a file or a directory of graph files
+/// Construct a graph database from a file or a directory of graph files
 /// \param graphPath a single graph file (.bgf/.bgfs: all graphs in it) or a directory
 /// \param labelPath label file (single graph file) or directory with <stem>.labels files
 /// \param searchName only files whose name contains this text (case-insensitive)
@@ -366,7 +363,7 @@ inline GraphData<T>::GraphData(const std::string& graphPath, const std::string& 
     LoadSave::LoadGraphsFromPath(graphPath, labelPath, this->graphData, searchName, extension, sort, graphSizes, patternNum);
 }
 
-/// Construct a _graph database from a _graph path with labels
+/// Construct a graph database from a graph path with labels
 /// \param graphPath
 /// \param labelPath
 /// \param extension
@@ -404,34 +401,31 @@ inline GraphData<T>::GraphData(GraphFormat graphFormat, const std::string& graph
 
 
 
+    std::sort(files.begin(), files.end());
     for (auto const & file : files) {
-        try {
-            Load(this->graphData, file, graphFormat);
-        }
-        catch(const std::domain_error& e) {
-            std::cerr << e.what();
-        }
+        // errors propagate (they used to be printed to cerr and skipped)
+        Load(this->graphData, file, graphFormat);
     }
     if (sort) {
         std::sort(this->graphData.begin(), this->graphData.end(), GraphStruct::sort_by_size());
     }
 }
 
-/// Add a _graph to a _graph database
+/// Add a graph to a graph database
 /// \param graph
 template<typename T>
 inline void GraphData<T>::add(const T& graph) {
     graphData.push_back(graph);
 }
 
-/// Add a _graph to a _graph database by moving ownership
+/// Add a graph to a graph database by moving ownership
 /// \param graph
 template<typename T>
 inline void GraphData<T>::add(T&& graph) {
     graphData.emplace_back(std::move(graph));
 }
 
-/// Add graphs from path to a _graph database, optionally with labels
+/// Add graphs from path to a graph database, optionally with labels
 /// \param graphPath
 /// \param labelPath
 /// \param extension
@@ -443,14 +437,14 @@ GraphData<T>::add(const std::string &graphPath, const std::string &labelPath, co
     LoadSave::LoadGraphsFromPath(graphPath, labelPath, this->graphData, searchName, extension, sort, graphSizes, patternNum);
 }
 
-/// Add a vector of undirected _graph to a _graph
+/// Add a vector of undirected graph to a graph
 /// \param graphs
 template<typename T>
 inline void GraphData<T>::add(const std::vector<T> &graphs) {
     this->graphData.insert(this->graphData.end(), graphs.begin(), graphs.end());
 }
 
-/// Add _graph from path a _graph database
+/// Add graph from path a graph database
 /// \param graphPath
 /// \param withLabels
 template<typename T>

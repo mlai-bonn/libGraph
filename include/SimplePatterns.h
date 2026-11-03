@@ -33,6 +33,7 @@ public:
     template<typename T = GraphStruct>
     static T DoubleTriangle(const Labels *labels = nullptr, int num_labels = 2);
 
+    /// Path with i edges, i.e. i + 1 nodes 0 - 1 - ... - i (labels, if given, need i + 1 entries).
     template<typename T = GraphStruct>
     static T Path(int i, Labels *labels = nullptr, int num_labels = 2);
     template<typename T = GraphStruct>
@@ -59,7 +60,7 @@ inline T SimplePatterns::Triangle(const Labels* labels, int num_labels) {
 }
 
 template<typename T>
-inline T SimplePatterns::DoubleTriangle(const Labels* labels, int num_labels) {
+inline T SimplePatterns::DoubleTriangle(const Labels* labels, int /*num_labels*/) {
     T G = T("double_triangle", (INDEX) 4);
     add_edge(G, 0, 1);
     add_edge(G, 0, 2);
@@ -80,7 +81,7 @@ inline T SimplePatterns::DoubleTriangle(const Labels* labels, int num_labels) {
 }
 
 template<typename T>
-inline T SimplePatterns::FullyConnected(int i, const Labels* labels, int num_labels) {
+inline T SimplePatterns::FullyConnected(int i, const Labels* labels, int /*num_labels*/) {
     T G = T("fully_connected", (INDEX) i);
     for (int j = 0; j < i; ++j) {
         for (int k = j + 1; k < i; ++k) {
@@ -99,7 +100,7 @@ inline T SimplePatterns::FullyConnected(int i, const Labels* labels, int num_lab
 }
 
 template<typename T>
-inline T SimplePatterns::Path(int i, Labels *labels, int num_labels) {
+inline T SimplePatterns::Path(int i, Labels *labels, int /*num_labels*/) {
     T G = T("path_" + std::to_string(i), (INDEX) (i + 1));
     for (int j = 0; j < i; ++j) {
         add_edge(G, j, j + 1);
@@ -118,7 +119,7 @@ inline T SimplePatterns::Path(int i, Labels *labels, int num_labels) {
 }
 
 template<typename T>
-inline T SimplePatterns::Circle(int size, const Labels *labels, int num_labels) {
+inline T SimplePatterns::Circle(int size, const Labels *labels, int /*num_labels*/) {
     T G = T("circle_" + std::to_string(size), (INDEX) size);
     for (int i = 0; i < size; ++i) {
         add_edge(G, i, (i + 1) % size);
@@ -136,7 +137,7 @@ inline T SimplePatterns::Circle(int size, const Labels *labels, int num_labels) 
 }
 
 template<typename T>
-inline T SimplePatterns::StarGraph(int size, const Labels *labels, int num_labels) {
+inline T SimplePatterns::StarGraph(int size, const Labels *labels, int /*num_labels*/) {
     T G = T("star_" + std::to_string(size), (INDEX) size);
     for (int i = 0; i < size - 1; ++i) {
         add_edge(G, 0, i + 1);
@@ -162,7 +163,7 @@ inline T SimplePatterns::ErdosRenyi(int size, int edges, int seed, bool connecte
         int tries = 0;
         while (!G.GetConnectivity() && tries < max_tries) {
             G = T("erdos_renyi_" + std::to_string(size) + "_" + std::to_string(edges), (INDEX) size);
-            while (G.edges() < edges) {
+            while (G.edges() < static_cast<INDEX>(edges)) {
                 int src = std::uniform_int_distribution<int>(0, size - 1)(gen);
                 int dst = std::uniform_int_distribution<int>(0, size - 1)(gen);
                 if (src != dst) {
@@ -173,7 +174,7 @@ inline T SimplePatterns::ErdosRenyi(int size, int edges, int seed, bool connecte
         }
     }
     else {
-        while (G.edges() < edges) {
+        while (G.edges() < static_cast<INDEX>(edges)) {
             int src = std::uniform_int_distribution<int>(0, size - 1)(gen);
             int dst = std::uniform_int_distribution<int>(0, size - 1)(gen);
             if (src != dst) {
@@ -186,7 +187,7 @@ inline T SimplePatterns::ErdosRenyi(int size, int edges, int seed, bool connecte
 }
 
 template<typename T>
-inline T SimplePatterns::MaxPreClosure(int i, Labels *labels, int num_labels) {
+inline T SimplePatterns::MaxPreClosure(int i, Labels *labels, int /*num_labels*/) {
     T G = T("max_pre_closure_" + std::to_string(i), (INDEX) (4 + 2 * i));
     add_edge(G, 0, 2);
     add_edge(G, 0, 3);

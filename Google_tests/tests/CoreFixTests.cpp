@@ -582,3 +582,24 @@ TEST(CoreDijkstra, MatchesBellmanFordAndReturnsFullPaths) {
     EXPECT_FALSE(UDataGraph::dijkstra(isolated, 0, 1, &EdgeWeight, path, distances, length));
     EXPECT_FALSE(UDataGraph::dijkstra(isolated, 0, &EdgeWeight, distances));
 }
+
+// ---------------------------------------------------------------- P-29 / C1-27: small helpers
+
+TEST(CoreHelpers, NodePairHashSeparatesPairsWithTheSameXor) {
+    const hashNodePair hash;
+    // (0,3), (1,2), (4,7), (5,6) all hashed to 3 with h1 ^ h2
+    std::set<std::size_t> values{hash(NodePair(0, 3)), hash(NodePair(1, 2)), hash(NodePair(4, 7)), hash(NodePair(5, 6))};
+    EXPECT_EQ(values.size(), 4);
+    EXPECT_EQ(hash(NodePair(2, 5)), hash(NodePair(5, 2))); // sorted pairs
+    const NodePair empty;
+    EXPECT_EQ(empty.first(), 0);
+    EXPECT_EQ(empty.second(), 0);
+}
+
+TEST(CoreHelpers, PathHasOneMoreNodeThanEdges) {
+    // Path(i) is the path with i edges (documented; Path(0) is a single node)
+    EXPECT_EQ(SimplePatterns::Path(0).nodes(), 1);
+    EXPECT_EQ(SimplePatterns::Path(5).nodes(), 6);
+    EXPECT_EQ(SimplePatterns::Path(5).edges(), 5);
+    EXPECT_TRUE(GraphFunctions::CheckTree(SimplePatterns::Path(5)));
+}

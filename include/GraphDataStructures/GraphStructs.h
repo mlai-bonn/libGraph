@@ -86,9 +86,9 @@ inline std::ostream& operator<<(std::ostream& os, const GraphFormat& graphFormat
 struct LoadOptions{
     bool relabeling = true;
     bool withLabels = false;
-    std::string labelPath;
-    std::string format;
-    std::string searchName;
+    std::string labelPath{};
+    std::string format{};
+    std::string searchName{};
 };
 
 /**
@@ -138,7 +138,7 @@ struct NodePair{
         return source == nodePair.source && destination == nodePair.destination;
     }
     bool operator < (const NodePair& nodePair) const{
-        return source < nodePair.source || source == nodePair.source && destination < nodePair.destination;
+        return source < nodePair.source || (source == nodePair.source && destination < nodePair.destination);
     }
     [[nodiscard]] NodeId first() const{return source;};
     [[nodiscard]] NodeId second() const{return destination;};
@@ -148,8 +148,8 @@ struct NodePair{
     }
 
 private:
-    NodeId source;
-    NodeId destination;
+    NodeId source = 0; // NodePair() used to leave both uninitialised
+    NodeId destination = 0;
 };
 
 // The specialized hash function for `unordered_map` keys
@@ -157,9 +157,11 @@ struct hashNodePair
 {
     std::size_t operator() (const NodePair &nodePair) const
     {
+        // boost-style hash combine: h1 ^ h2 collided for every pair with the same xor (C1-27)
         std::size_t h1 = std::hash<NodeId>()(nodePair.first());
-        std::size_t h2 = std::hash<NodeId>()(nodePair.second());
-        return h1 ^ h2;
+        const std::size_t h2 = std::hash<NodeId>()(nodePair.second());
+        h1 ^= h2 + 0x9e3779b97f4a7c15ULL + (h1 << 6) + (h1 >> 2);
+        return h1;
     }
 };
 

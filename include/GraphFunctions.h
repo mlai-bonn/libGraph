@@ -50,12 +50,6 @@ public:
 
     template<typename T>
     static void BFSDistances(const T &graph, INDEX root, std::vector<INDEX> &distances);
-    template<typename T>
-    static void DFS(const T &graph, T &tree, Nodes& nodeOrder, NodeId rootNodeId = -1, int seed = 0);
-    template<typename T>
-    static void OptOrdering(const T &graph, Nodes& nodeOrder);
-    template<typename T>
-    static void ReorderGraph(T &graph, const Nodes& nodeOrder);
 
     template<typename T1, typename T2>
     static bool CheckSpanningTree(const T1 &graph, T2 &spanningTree);
@@ -100,7 +94,7 @@ template<typename T>
     INDEX Id = 0;
     while (number < graph.nodes()){
         INDEX compSize = 0;
-        while(components[pos] != -1){
+        while(components[pos] != static_cast<INDEX>(-1)){
             ++pos;
         }
         ReachableNodes(graph, pos, components, Id, compSize);
@@ -215,107 +209,6 @@ inline void GraphFunctions::BFSDistances(const T &graph, INDEX root, std::vector
 
 
 
-
-template<typename T>
-inline void GraphFunctions::DFS(const T &graph, T &tree, Nodes &nodeOrder, NodeId rootNodeId, const int seed) {
-    std::mt19937_64 gen(seed);
-    NodeId max = -1;
-    if (rootNodeId == max) {
-        rootNodeId = std::uniform_int_distribution<INDEX>(0, graph.nodes() - 1)(gen);
-    }
-    std::deque<std::pair<INDEX, INDEX>> swappedIds;
-    std::vector<NodeId> neighborIds = std::vector<NodeId>(graph.maxDegree, 0);
-    std::iota(neighborIds.begin(), neighborIds.end(), 0);
-    for (int i = 0; i < graph.nodes(); ++i) {
-        tree.AddNodes(1);
-    }
-    tree.graphType = GraphType::TREE;
-    std::unordered_set<INDEX> visitedNodes;
-    std::vector<NodeId> CurrentNodes;
-    CurrentNodes.emplace_back(rootNodeId);
-    nodeOrder.emplace_back(rootNodeId);
-    while (!CurrentNodes.empty()) {
-        NodeId NextNodeId = CurrentNodes.back();
-        CurrentNodes.pop_back();
-        if (visitedNodes.find(NextNodeId) == visitedNodes.end()) {
-            visitedNodes.insert(NextNodeId);
-            nodeOrder.emplace_back(NextNodeId);
-            INDEX degree = graph.get_neighbors(NextNodeId).size();
-            for (INDEX i = 0; i < degree; ++i) {
-                //Get random neighbor
-                INDEX idx = std::uniform_int_distribution<INDEX>(i, degree - 1)(gen);
-                NodeId NeighborNodeId = graph.get_neighbors(NextNodeId)[neighborIds[idx]];
-                std::swap(neighborIds[idx], neighborIds[i]);
-                swappedIds.emplace_front(std::pair<int, int>{idx, i});
-                if (visitedNodes.find(NeighborNodeId) == visitedNodes.end()) {
-                    CurrentNodes.emplace_back(NeighborNodeId);
-                }
-            }
-            tree.AddEdge(NextNodeId, CurrentNodes.back(), true);
-            for (auto const &[a, b]: swappedIds) {
-                std::swap(neighborIds[b], neighborIds[a]);
-            }
-            swappedIds.clear();
-        }
-    }
-}
-
-template<typename T>
-inline void GraphFunctions::OptOrdering(const T &graph, Nodes &nodeOrder) {
-    NodeId rootNodeId;
-    NodeId max_degree = 0;
-    for (int i = 0; i < graph.nodes(); ++i) {
-        if (graph.degree(i) > max_degree){
-            max_degree = graph.degree(i);
-            rootNodeId = i;
-        }
-    }
-    std::unordered_set<INDEX> visitedNodes = {rootNodeId};
-    std::vector<NodeId> CurrentNodes;
-    CurrentNodes.emplace_back(rootNodeId);
-    nodeOrder.emplace_back(rootNodeId);
-    while (!CurrentNodes.empty()){
-        NodeId NextNodeId = CurrentNodes.back();
-        CurrentNodes.pop_back();
-        std::vector<std::pair<NodeId, INDEX>> node_degrees;
-        for(auto n : graph.get_neighbors(NextNodeId)){
-            node_degrees.emplace_back(n, graph.degree(n));
-        }
-        std::sort(node_degrees.begin(), node_degrees.end(), [&](const auto& a, const auto& b)
-        {
-            return a.second > b.second;
-        });
-        for (auto [n, d] : node_degrees) {
-            if (visitedNodes.find(n) == visitedNodes.end()){
-                CurrentNodes.emplace_back(n);
-                nodeOrder.emplace_back(n);
-                visitedNodes.insert(n);
-            }
-        }
-    }
-}
-
-template<typename T>
-inline void GraphFunctions::ReorderGraph(T &graph, const Nodes &nodeOrder) {
-
-    std::unordered_map<NodeId, NodeId> nodeMap;
-    int counter = 0;
-    for (auto node : nodeOrder) {
-        nodeMap.insert({node, counter});
-        ++counter;
-    }
-    std::vector<Nodes> newNodes = std::vector<Nodes>(graph.nodes());
-    counter = 0;
-    for (auto node : nodeOrder) {
-        const Nodes& neighbors = graph.get_neighbors(node);
-        for (auto n : neighbors) {
-            newNodes[counter].emplace_back(nodeMap[n]);
-        }
-        ++counter;
-    }
-    graph.set_graph(newNodes);
-
-}
 
 template<typename T1, typename T2>
 inline bool GraphFunctions::CheckSpanningTree(const T1& graph, T2 &spanningTree) {

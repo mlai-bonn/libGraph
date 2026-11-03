@@ -33,7 +33,6 @@ public:
     int max_component_size(NodeId nodeId){return maxCompSize[nodeId];};
     void get_bb_tree_ids(NodeId nodeId, std::set<NodeId>& ids);
     void Reset(INDEX size) override;
-    void Regenerate(INDEX size);
 
 private:
     std::vector<std::vector<int>> nodeToComponents;
@@ -54,11 +53,6 @@ inline void OuterplanarGraphData::Reset(INDEX size) {
     bbTree.BBNodesToNodeOrComponent.clear();
     this->nodeToComponents = std::vector<std::vector<int>>(size);
     this->maxCompSize = std::vector<int>(size, 0);
-}
-
-inline void OuterplanarGraphData::Regenerate(INDEX size) {
-    Reset(size);
-    set();
 }
 
 inline void OuterplanarGraphData::set() {
