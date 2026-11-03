@@ -203,35 +203,6 @@ private:
     int _graph_count = 0;
 };
 
-namespace ged_detail {
-/* Connectivity computed from scratch. The cached GetConnectivity() can be stale after RemoveNode/AddNodes
- * (C4-05, P-14 in the core) and crashes on 0-node graphs, so the connected_only filter does not use it.
- */
-template<typename T>
-bool IsConnected(const T& graph) {
-    const INDEX n = graph.nodes();
-    if (n <= 1) {
-        return true;
-    }
-    std::vector<char> seen(n, 0);
-    std::vector<NodeId> stack{0};
-    seen[0] = 1;
-    INDEX reached = 1;
-    while (!stack.empty()) {
-        const NodeId u = stack.back();
-        stack.pop_back();
-        for (const NodeId v : graph.get_neighbors(u)) {
-            if (!seen[v]) {
-                seen[v] = 1;
-                ++reached;
-                stack.push_back(v);
-            }
-        }
-    }
-    return reached == n;
-}
-} // namespace ged_detail
-
 /* Creates the edit paths of all results and streams their graphs into <output><name>_edit_paths.bgf, plus the
  * edit-path info files (WriteEditPathInfo). Results that are not valid (result.valid == false, e.g. time-limited
  * F1/F2 runs or inconsistent mappings saved by ComputeGEDResults) are skipped (C4-09). With connected_only, only
@@ -279,7 +250,8 @@ void CreateAllEditPaths(const std::vector<GEDEvaluation<T>> &results, const Grap
         }
         for (size_t step = 0; step < edit_path.edit_path_graphs.size(); ++step) {
             auto& g = edit_path.edit_path_graphs[step];
-            if (connected_only && !ged_detail::IsConnected(g)) {
+            // the cache is invalidated by every mutator (K8); a 0-node graph counts as not connected
+            if (connected_only && !g.GetConnectivity()) {
                 continue;
             }
             // C4-06: the suffix is the step index in the path, also when connected_only skips graphs
