@@ -6,6 +6,7 @@
 #define HOPS_GRAPHFUNCTIONS_H
 
 #include <random>
+#include <functional>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -60,6 +61,11 @@ public:
     static bool CheckSpanningTree(const T1 &graph, T2 &spanningTree);
     template<typename T>
     static bool CheckTree(const T& graph);
+
+    template<typename T, typename W>
+    static INDEX Dijkstra(const T& graph, NodeId src, W&& weight, std::vector<double>& distances, std::vector<NodeId>* predecessors = nullptr);
+    template<typename T, typename W>
+    static std::vector<NodeId> ShortestPath(const T& graph, NodeId src, NodeId dest, W&& weight, std::vector<double>& distances, double& length);
 
     
 };
@@ -366,6 +372,81 @@ inline bool GraphFunctions::CheckTree(const T& graph) {
 
 
 
+
+/**
+ * Single-source shortest paths (Dijkstra with lazy deletion) along the stored adjacency (out-neighbors
+ * for directed graphs). weight(u, v) must return a non-negative, finite weight (else
+ * std::invalid_argument). distances is resized to nodes(); unreachable nodes get
+ * std::numeric_limits<double>::max(). predecessors (if given) gets the previous node on a shortest path,
+ * or std::numeric_limits<NodeId>::max() for src and unreachable nodes.
+ * @return the number of nodes reached from src (src included)
+ */
+template<typename T, typename W>
+inline INDEX GraphFunctions::Dijkstra(const T& graph, const NodeId src, W&& weight, std::vector<double>& distances,
+                                      std::vector<NodeId>* predecessors) {
+    constexpr double infinity = std::numeric_limits<double>::max();
+    constexpr NodeId none = std::numeric_limits<NodeId>::max();
+    if (src >= graph.nodes()) {
+        throw std::out_of_range("Dijkstra: node " + std::to_string(src) + " does not exist");
+    }
+    distances.assign(graph.nodes(), infinity);
+    if (predecessors != nullptr) {
+        predecessors->assign(graph.nodes(), none);
+    }
+    using Entry = std::pair<double, NodeId>;
+    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> queue;
+    distances[src] = 0;
+    queue.emplace(0.0, src);
+    INDEX reached = 0;
+    while (!queue.empty()) {
+        const auto [distance, node] = queue.top();
+        queue.pop();
+        if (distance > distances[node]) {
+            continue; // stale entry: node was settled with a shorter distance (lazy deletion)
+        }
+        ++reached;
+        for (const NodeId neighbor : graph.get_neighbors(node)) {
+            const double w = weight(node, neighbor);
+            if (!(w >= 0) || w == infinity) {
+                throw std::invalid_argument("Dijkstra: negative or invalid edge weight");
+            }
+            const double candidate = distance + w;
+            if (candidate < distances[neighbor]) {
+                // push on every improvement (the old code only pushed on first discovery)
+                distances[neighbor] = candidate;
+                if (predecessors != nullptr) {
+                    (*predecessors)[neighbor] = node;
+                }
+                queue.emplace(candidate, neighbor);
+            }
+        }
+    }
+    return reached;
+}
+
+/// Shortest path from src to dest as a node sequence (src first, dest last); empty if dest is unreachable.
+template<typename T, typename W>
+inline std::vector<NodeId> GraphFunctions::ShortestPath(const T& graph, const NodeId src, const NodeId dest, W&& weight,
+                                                        std::vector<double>& distances, double& length) {
+    if (dest >= graph.nodes()) {
+        throw std::out_of_range("ShortestPath: node " + std::to_string(dest) + " does not exist");
+    }
+    std::vector<NodeId> predecessors;
+    Dijkstra(graph, src, weight, distances, &predecessors);
+    std::vector<NodeId> path;
+    if (distances[dest] == std::numeric_limits<double>::max()) {
+        length = std::numeric_limits<double>::max();
+        return path;
+    }
+    length = distances[dest];
+    // walk back from dest to src (the old code started at the wrong predecessor and lost src)
+    for (NodeId node = dest; node != src; node = predecessors[node]) {
+        path.push_back(node);
+    }
+    path.push_back(src);
+    std::reverse(path.begin(), path.end());
+    return path;
+}
 
 inline std::unordered_map<Label, Nodes> GraphFunctions::GetGraphLabelMap(Labels& nodeLabels) {
     std::unordered_map<Label, Nodes> graphLabelMap;

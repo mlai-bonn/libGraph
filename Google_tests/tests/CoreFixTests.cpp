@@ -1,6 +1,7 @@
 // Regression tests for the Phase 1 core fixes of PLAN.md (GraphBase and the derived graph types).
 
 #include <algorithm>
+#include <limits>
 #include <random>
 #include <set>
 #include <stdexcept>
@@ -497,4 +498,87 @@ TEST(CoreSubGraph, OuterplanarGraphDataOfTriangleWithPendant) {
     EXPECT_EQ(data.get_bbTree().nodes(), 3); // cut vertex 2, leaf 3 and the triangle
     EXPECT_EQ(data.get_bbTree().edges(), 2);
     EXPECT_TRUE(GraphFunctions::CheckTree(data.get_bbTree()));
+}
+
+// ---------------------------------------------------------------- P-31: Dijkstra
+
+namespace {
+double EdgeWeight(const UDataGraph& g, EDGE e) { return g.GetEdgeData(e, "weight"); }
+double ArcWeight(const DDataGraph& g, EDGE e) { return g.GetEdgeData(e, "weight"); }
+
+template <typename G>
+std::vector<double> BellmanFord(const G& g, NodeId src, double (*weight)(const G&, EDGE)) {
+    std::vector<double> d(g.nodes(), std::numeric_limits<double>::max());
+    d[src] = 0;
+    for (INDEX round = 0; round < g.nodes(); ++round) {
+        for (NodeId u = 0; u < g.nodes(); ++u) {
+            if (d[u] == std::numeric_limits<double>::max()) {
+                continue;
+            }
+            for (const NodeId v : g.get_neighbors(u)) {
+                d[v] = std::min(d[v], d[u] + weight(g, EDGE(u, v)));
+            }
+        }
+    }
+    return d;
+}
+
+template <typename G>
+G RandomWeighted(INDEX n, INDEX m, unsigned seed) {
+    std::mt19937_64 gen(seed);
+    G g("w", n);
+    g.set_edge_data_names({{"weight", 0}});
+    while (g.edges() < m) {
+        const NodeId u = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+        const NodeId v = std::uniform_int_distribution<NodeId>(0, n - 1)(gen);
+        if (u != v) {
+            g.AddEdge(u, v, std::vector<double>{static_cast<double>(std::uniform_int_distribution<int>(1, 20)(gen))});
+        }
+    }
+    return g;
+}
+}
+
+TEST(CoreDijkstra, MatchesBellmanFordAndReturnsFullPaths) {
+    // the probe of the audit: 0-1 (10), 0-2 (1), 2-1 (1), 1-3 (1); distance 0 -> 3 used to be 11
+    UDataGraph probe("probe", (INDEX) 4);
+    probe.set_edge_data_names({{"weight", 0}});
+    probe.AddEdge(0, 1, std::vector<double>{10});
+    probe.AddEdge(0, 2, std::vector<double>{1});
+    probe.AddEdge(2, 1, std::vector<double>{1});
+    probe.AddEdge(1, 3, std::vector<double>{1});
+    std::vector<double> distances;
+    EXPECT_TRUE(UDataGraph::dijkstra(probe, 0, &EdgeWeight, distances));
+    EXPECT_EQ(distances[3], 3);
+    std::vector<NodeId> path;
+    double length = 0;
+    EXPECT_TRUE(UDataGraph::dijkstra(probe, 3, 2, &EdgeWeight, path, distances, length));
+    EXPECT_EQ(path, Nodes({3, 1, 2})); // used to be [1 2] (the source was dropped)
+    EXPECT_EQ(length, 2);
+    for (unsigned seed = 0; seed < 20; ++seed) {
+        const auto g = RandomWeighted<UDataGraph>(30, 60, seed);
+        UDataGraph::dijkstra(g, seed % 30, &EdgeWeight, distances);
+        EXPECT_EQ(distances, BellmanFord(g, seed % 30, &EdgeWeight)) << seed;
+        const auto d = RandomWeighted<DDataGraph>(30, 80, seed);
+        DDataGraph::dijkstra(d, 0, &ArcWeight, distances);
+        EXPECT_EQ(distances, BellmanFord(d, 0, &ArcWeight)) << seed;
+        // every returned path is a path in the graph with the reported length
+        for (NodeId target = 1; target < d.nodes(); ++target) {
+            if (DDataGraph::dijkstra(d, 0, target, &ArcWeight, path, distances, length)) {
+                double total = 0;
+                ASSERT_EQ(path.front(), 0);
+                ASSERT_EQ(path.back(), target);
+                for (std::size_t k = 1; k < path.size(); ++k) {
+                    ASSERT_TRUE(d.IsEdge(path[k - 1], path[k]));
+                    total += ArcWeight(d, EDGE(path[k - 1], path[k]));
+                }
+                EXPECT_EQ(total, length);
+            } else {
+                EXPECT_TRUE(path.empty());
+            }
+        }
+    }
+    UDataGraph isolated("i", (INDEX) 2);
+    EXPECT_FALSE(UDataGraph::dijkstra(isolated, 0, 1, &EdgeWeight, path, distances, length));
+    EXPECT_FALSE(UDataGraph::dijkstra(isolated, 0, &EdgeWeight, distances));
 }

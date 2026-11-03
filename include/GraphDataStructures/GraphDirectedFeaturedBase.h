@@ -355,85 +355,17 @@ inline const std::vector<double> &DDataGraph::GetNodeData(NodeId node) const {
     return _node_data[node];
 }
 
+/// Shortest distances from src (see GraphFunctions::Dijkstra); distances is resized. True if every node is reachable.
 inline bool DDataGraph::dijkstra(const DDataGraph &graph, NodeId src, double (*weight_function)(const DDataGraph&, EDGE), std::vector<double>& distances) {
-    std::priority_queue p_queue = std::priority_queue<std::pair<double, NodeId>, std::vector<std::pair<double, NodeId>>, std::greater<>>();
-    //initialize distances
-    for (NodeId i = 0; i < graph.nodes(); i++)
-        distances[i] = std::numeric_limits<double>::max();
-    distances[src] = 0;
-    p_queue.emplace(0.0, src);
-    NodeId nodesFound = 0;
-    // Find the shortest paths
-    while(!p_queue.empty()){
-        const std::pair<double, NodeId>& distance_node_pair = p_queue.top();
-        ++nodesFound;
-        NodeId nodeId = distance_node_pair.second;
-        double distance = distance_node_pair.first;
-        p_queue.pop();
-        for (NodeId x : graph.get_neighbors(nodeId)) {
-            if (distances[x] == std::numeric_limits<double>::max()) {
-                distances[x] = distance + weight_function(graph, EDGE(nodeId, x));
-                p_queue.emplace(distances[x], x);
-            }
-            else{
-                distances[x] = std::min(distances[x], distance + weight_function(graph, EDGE(nodeId, x)));
-            }
-        }
-    }
-    return nodesFound == graph.nodes();
+    const INDEX reached = GraphFunctions::Dijkstra(graph, src, [&](NodeId u, NodeId v) { return weight_function(graph, EDGE(u, v)); }, distances);
+    return reached == graph.nodes();
 }
 
+/// Shortest path from src to dest (src first); false (empty path, length = max) if dest is unreachable.
 inline bool DDataGraph::dijkstra(const DDataGraph &graph, NodeId src, NodeId dest,
                                  double (*weight_function)(const DDataGraph &, EDGE), std::vector<NodeId>& path, std::vector<double>& distances, double& length) {
-    length = std::numeric_limits<double>::max();
-    std::priority_queue p_queue = std::priority_queue<std::pair<double, NodeId>, std::vector<std::pair<double, NodeId>>, std::greater<>>();
-    std::unordered_map<NodeId, std::pair<NodeId, int>> predecessors;
-    //initialize distances
-    for (NodeId i = 0; i < graph.nodes(); i++)
-        distances[i] = std::numeric_limits<double>::max();
-    distances[src] = 0;
-    predecessors[0] = std::make_pair(0, 1);
-    p_queue.emplace(0.0, src);
-    // Find the shortest paths
-    bool found = false;
-    while(!p_queue.empty()){
-        const std::pair<double, NodeId>& distance_node_pair = p_queue.top();
-        NodeId nodeId = distance_node_pair.second;
-        double distance = distance_node_pair.first;
-        if (nodeId == dest){
-            found = true;
-            length = 0;
-            break;
-        }
-        p_queue.pop();
-        for (NodeId x : graph.get_neighbors(nodeId)) {
-            if (distances[x] == std::numeric_limits<double>::max()) {
-                distances[x] = distance + weight_function(graph, EDGE(nodeId, x));
-                p_queue.emplace(distances[x], x);
-                predecessors[x] = std::make_pair(nodeId, predecessors[nodeId].second + 1);
-            }
-            else{
-                if (distances[x] > distance + weight_function(graph, EDGE(nodeId, x))){
-                    distances[x] = distance + weight_function(graph, EDGE(nodeId, x));
-                    predecessors[x] = std::make_pair(nodeId, predecessors[nodeId].second + 1);
-                }
-            }
-        }
-    }
-    if (found){
-        NodeId currentNode = dest;
-        path.resize(predecessors[dest].second);
-        path[0] = src;
-        int index = predecessors[dest].second - 1;
-        while (currentNode != src){
-            path[index] = currentNode;
-            length += weight_function(graph, EDGE(predecessors[currentNode].first, currentNode));
-            currentNode = predecessors[currentNode].first;
-            --index;
-        }
-
-    }
-    return found;
+    path = GraphFunctions::ShortestPath(graph, src, dest, [&](NodeId u, NodeId v) { return weight_function(graph, EDGE(u, v)); }, distances, length);
+    return !path.empty();
 }
 
 inline void DDataGraph::Init(const std::string &name, int size, int edges, int nodeFeatures, int edgeFeatures,
