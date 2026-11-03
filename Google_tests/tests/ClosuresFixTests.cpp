@@ -259,3 +259,113 @@ TEST(P37CoreGrow, EmptyAndDisconnectedGraphs) {
     CoreGrowAlgorithmParameters p3 = {.num_runs = 10, .grow_steps = 4};
     EXPECT_NO_THROW(CoreGrowAlgorithm(disconnected).Run(p3));
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// P-38: substructure approximation
+// ---------------------------------------------------------------------------------------------------------
+
+namespace {
+    struct SubstructureFixture {
+        GraphStruct graph = SimplePatterns::ErdosRenyi(80, 200, 6, true);
+        std::vector<GraphStruct> trees;
+        std::set<NodeId> input = {0, 1, 2, 3};
+
+        SubstructureFixture() {
+            BFSSpanningTrees(graph, trees, 12, 3);
+        }
+
+        // frequency of each node over the closures of input on the trees, computed directly
+        std::vector<NodeId> Frequency() {
+            std::vector<NodeId> frequency(graph.nodes(), 0);
+            for (auto &tree: trees) {
+                GraphClosureParameters p;
+                p.input_set = input;
+                GraphClosure(tree).closure(p);
+                for (NodeId v: p.closed_set) ++frequency[v];
+            }
+            return frequency;
+        }
+    };
+}
+
+TEST(P38Substructure, InMemoryAndFileBranchesAgreeAndDoNotReturnTheExactClosure) {
+    SubstructureFixture f;
+    const std::vector<NodeId> frequency = f.Frequency();
+    std::set<NodeId> expected = f.input;
+    for (NodeId v = 0; v < f.graph.nodes(); ++v) {
+        if (frequency[v] > 1) expected.insert(v);
+    }
+
+    GraphClosure closure(f.graph);
+    GraphClosureParameters memory;
+    memory.input_set = f.input;
+    memory.closureType = EGraphClosureType::APPROXIMATION_SUBSTRUCTURE;
+    for (auto &tree: f.trees) memory.sub_structures.push_back(&tree);
+    closure.closure(memory);
+    EXPECT_EQ(memory.closed_set, expected);
+    EXPECT_EQ(memory.frequency, frequency);
+    EXPECT_EQ(memory.absolute_threshold, 1u) << "the threshold is an input";
+
+    const std::string dir = libgraph_test::OutDir("P38Substructures");
+    for (size_t i = 0; i < f.trees.size(); ++i) {
+        f.trees[i].Save({.graphPath = dir + "/", .Name = "tree_" + std::to_string(i), .Format = GraphFormat::BGFS});
+    }
+    GraphClosureParameters files;
+    files.input_set = f.input;
+    files.closureType = EGraphClosureType::APPROXIMATION_SUBSTRUCTURE;
+    files.path_to_substructures = dir;
+    closure.closure(files);
+    EXPECT_EQ(files.frequency, frequency) << "the file branch used to count the exact closure of the full graph";
+    EXPECT_EQ(files.closed_set, expected);
+
+    GraphClosureParameters exact;
+    exact.input_set = f.input;
+    closure.closure(exact);
+    EXPECT_NE(files.closed_set, exact.closed_set) << "fixture should distinguish approximation from exact closure";
+
+    // the files are loaded once per GraphClosure and path: deleting them does not change the next result
+    std::filesystem::remove_all(dir);
+    GraphClosureParameters again = files;
+    closure.closure(again);
+    EXPECT_EQ(again.closed_set, files.closed_set);
+}
+
+TEST(P38Substructure, RelativeThresholdOneIsTheIntersection) {
+    SubstructureFixture f;
+    const std::vector<NodeId> frequency = f.Frequency();
+    GraphClosure closure(f.graph);
+    GraphClosureParameters params;
+    params.input_set = f.input;
+    params.closureType = EGraphClosureType::APPROXIMATION_SUBSTRUCTURE;
+    params.relative_threshold = 1.0;
+    for (auto &tree: f.trees) params.sub_structures.push_back(&tree);
+    closure.closure(params);
+    std::set<NodeId> intersection;
+    for (NodeId v = 0; v < f.graph.nodes(); ++v) {
+        if (frequency[v] == f.trees.size()) intersection.insert(v);
+    }
+    EXPECT_EQ(params.closed_set, intersection);
+    EXPECT_TRUE(std::includes(params.closed_set.begin(), params.closed_set.end(), f.input.begin(), f.input.end()));
+    // 0.5: at least half of the trees
+    params.relative_threshold = 0.5;
+    closure.closure(params);
+    for (NodeId v = 0; v < f.graph.nodes(); ++v) {
+        EXPECT_EQ(params.closed_set.count(v) == 1, 2 * frequency[v] >= f.trees.size() || f.input.count(v)) << v;
+    }
+}
+
+TEST(P38Substructure, InvalidConfigurationsThrow) {
+    SubstructureFixture f;
+    GraphClosure closure(f.graph);
+    GraphClosureParameters params;
+    params.input_set = f.input;
+    params.closureType = EGraphClosureType::APPROXIMATION_SUBSTRUCTURE;
+    for (auto &tree: f.trees) params.sub_structures.push_back(&tree);
+    // recursing into the approximation used to loop forever
+    params.closure_on_substructures = EGraphClosureType::APPROXIMATION_SUBSTRUCTURE;
+    EXPECT_THROW(closure.closure(params), std::invalid_argument);
+    params.closure_on_substructures = EGraphClosureType::EXACT_GEODESIC;
+    GraphStruct small = SimplePatterns::Path(3);
+    params.sub_structures.push_back(&small);
+    EXPECT_THROW(closure.closure(params), std::invalid_argument);
+}

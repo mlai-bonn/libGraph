@@ -35,8 +35,16 @@ enum class EGraphClosureType {
  * @see ClosureParameters
  * @param closureType defines the closure function
  * @param element_to_add defines the element to add to the input set, works only if the input set is already closed
- * @param number_of_substructures defines the number of substructures used for the approximation
- * @param relative_threshold defines the relative theta for the approximation
+ * APPROXIMATION_SUBSTRUCTURE: the closure of the input is computed on every substructure (type
+ * closure_on_substructures, which must be an exact or preclosure type) and frequency[v] counts the substructures whose
+ * closure contains v. The substructures are the .bgfs files below path_to_substructures if it is set (loaded once
+ * per GraphClosure and path, in sorted file order), otherwise sub_structures. Each must have the nodes of the graph.
+ * The result is the input plus
+ * - every v with frequency[v] >= relative_threshold * (number of substructures), if relative_threshold != 0
+ *   (so 1.0 means "in every substructure closure"), otherwise
+ * - every v with frequency[v] > absolute_threshold.
+ * @param relative_threshold relative threshold, see above (inclusive)
+ * @param absolute_threshold absolute threshold, see above (exclusive); not changed by the closure
  */
 struct GraphClosureParameters : ClosureParameters {
     GraphClosureParameters() = default;
@@ -113,6 +121,11 @@ private:
     int _iterations = 0;
 
     void substructure_approximation(GraphClosureParameters& parameters, const std::set<NodeId>& input);
+    // the substructures loaded from path (cached per path)
+    std::vector<GraphStruct>& loaded_substructures(const std::string& path);
+    std::string _substructure_path;
+    std::vector<GraphStruct> _substructure_cache;
+    bool _substructures_loaded = false;
 
     /**
      * @brief Geodesic closure (or preclosure) of input
@@ -487,60 +500,73 @@ inline void GraphClosure::get_generators(OuterplanarComponent& outerplanarCompon
     generator_set = input_set;
 }
 
-inline void GraphClosure::substructure_approximation(GraphClosureParameters& parameters, const std::set<NodeId>& input) {
-    (void) input;
-    parameters.frequency.clear();
-    parameters.frequency.resize(_graph.nodes(), 0);
-    if (parameters.relative_threshold != 0){
-        parameters.absolute_threshold = (int) ((double) parameters.sub_structures.size() * parameters.relative_threshold);
-    }
-     if (!parameters.path_to_substructures.empty()){
-        //load substructures by getting all graphs parameters.path_to_substructures
+inline std::vector<GraphStruct>& GraphClosure::loaded_substructures(const std::string& path) {
+    if (!_substructures_loaded || path != _substructure_path) {
+        // collect the .bgfs files below path in a fixed (sorted) order and load them once
         std::vector<std::string> paths;
-        // iterate over all files in all subdirectories of file_path that end with .bgfs
-        for (const auto &entry: std::filesystem::recursive_directory_iterator(parameters.path_to_substructures)) {
-            if (entry.path().extension() == ".bgfs") {
+        for (const auto &entry: std::filesystem::recursive_directory_iterator(path)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".bgfs") {
                 paths.push_back(entry.path().string());
             }
         }
+        std::sort(paths.begin(), paths.end());
+        _substructure_cache.clear();
+        _substructure_cache.reserve(paths.size());
         for (const auto &p: paths) {
-            GraphStruct substructure = GraphStruct(p);
-            GraphClosure substructureClosure = GraphClosure(substructure);
-            EGraphClosureType closureType = parameters.closureType;
-            parameters.closureType = parameters.closure_on_substructures;
-            substructureClosure.closure(parameters);
-            this->closure(parameters);
-            parameters.closureType = closureType;
-            for (auto elem : parameters.closed_set) {
-                ++parameters.frequency[elem];
-            }
+            _substructure_cache.emplace_back(p);
         }
-        parameters.closed_set.clear();
-        for (auto i = 0; i < _graph.nodes(); ++i){
-            if (parameters.frequency[i] > parameters.absolute_threshold){
-                parameters.closed_set.insert(i);
-            }
+        _substructure_path = path;
+        _substructures_loaded = true;
+    }
+    return _substructure_cache;
+}
+
+inline void GraphClosure::substructure_approximation(GraphClosureParameters& parameters, const std::set<NodeId>& input) {
+    if (parameters.closure_on_substructures == EGraphClosureType::APPROXIMATION_SUBSTRUCTURE ||
+        parameters.closure_on_substructures == EGraphClosureType::APPROXIMATION_LAYERING) {
+        throw std::invalid_argument("GraphClosure: closure_on_substructures must be an exact or preclosure type");
+    }
+    const INDEX n = _graph.nodes();
+    // the substructures actually used: the files below path_to_substructures if it is set, else sub_structures
+    std::vector<GraphStruct*> substructures;
+    if (!parameters.path_to_substructures.empty()) {
+        for (GraphStruct &substructure: loaded_substructures(parameters.path_to_substructures)) {
+            substructures.push_back(&substructure);
+        }
+    } else {
+        substructures = parameters.sub_structures;
+    }
+
+    parameters.frequency.assign(n, 0);
+    for (GraphStruct* substructure : substructures) {
+        if (substructure == nullptr || substructure->nodes() != n) {
+            throw std::invalid_argument("GraphClosure: every substructure must have the nodes of the graph");
+        }
+        // closure of the input on the substructure, with the search options of the caller
+        GraphClosureParameters substructureParameters;
+        substructureParameters.input_set = input;
+        substructureParameters.closureType = parameters.closure_on_substructures;
+        substructureParameters.theta = parameters.theta;
+        substructureParameters.onlyPreClosure = parameters.onlyPreClosure;
+        substructureParameters.iteration_number = parameters.iteration_number;
+        substructureParameters.timeConstraint = parameters.timeConstraint;
+        GraphClosure substructureClosure = GraphClosure(*substructure);
+        substructureClosure.closure(substructureParameters);
+        for (auto elem : substructureParameters.closed_set) {
+            ++parameters.frequency[elem];
         }
     }
-    else{
-        // compute the closure on each of the substructure
-        for (auto substructure : parameters.sub_structures) {
-            GraphClosure substructureClosure = GraphClosure(*substructure);
-            // ordinary closure
-            EGraphClosureType closureType = parameters.closureType;
-            parameters.closureType = parameters.closure_on_substructures;
-            substructureClosure.closure(parameters);
-            for (auto elem: parameters.closed_set) {
-                ++parameters.frequency[elem];
-            }
-            parameters.closureType = closureType;
 
-        }
-        parameters.closed_set.clear();
-        for (auto i = 0; i < _graph.nodes(); ++i){
-            if (parameters.frequency[i] > parameters.absolute_threshold){
-                parameters.closed_set.insert(i);
-            }
+    // threshold (see GraphClosureParameters): relative_threshold r != 0 keeps the nodes found in at least a fraction
+    // r of the substructures used; otherwise a node is kept if it was found in more than absolute_threshold of them
+    const double used = (double) substructures.size();
+    parameters.closed_set = input;
+    for (NodeId i = 0; i < n; ++i){
+        const bool keep = parameters.relative_threshold != 0
+                          ? (double) parameters.frequency[i] + 1e-9 >= parameters.relative_threshold * used
+                          : parameters.frequency[i] > parameters.absolute_threshold;
+        if (keep) {
+            parameters.closed_set.insert(i);
         }
     }
 }
