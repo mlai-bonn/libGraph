@@ -52,24 +52,19 @@ enum class GraphFormat{
 };
 
 inline std::ostream& operator<<(std::ostream& os, const GraphFormat& graphFormat) {
+    // no default case, so that -Wswitch reports new formats
     switch (graphFormat) {
-        case GraphFormat::BGF:
-            os << "BGF";
-            break;
-        case GraphFormat::BGFS:
-            os << "BGFS";
-            break;
-        case GraphFormat::BINARY:
-            os << "BINARY";
-            break;
-        case GraphFormat::EDGES:
-            os << "EDGES";
-
-        default:
-            os << "UNKNOWN";
-            break;
+        case GraphFormat::BGF: return os << "BGF";
+        case GraphFormat::BGFS: return os << "BGFS";
+        case GraphFormat::BINARY: return os << "BINARY";
+        case GraphFormat::EDGES: return os << "EDGES";
+        case GraphFormat::PEREGRINE_DATA: return os << "PEREGRINE_DATA";
+        case GraphFormat::PEREGRINE_SMALL: return os << "PEREGRINE_SMALL";
+        case GraphFormat::DIMACS: return os << "DIMACS";
+        case GraphFormat::AIDS: return os << "AIDS";
+        case GraphFormat::GRAPHLIST: return os << "GRAPHLIST";
     }
-    return os;
+    return os << "UNKNOWN";
 }
 
 /**

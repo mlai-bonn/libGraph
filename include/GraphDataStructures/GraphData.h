@@ -58,91 +58,7 @@ private:
 
 template<typename T>
 void GraphData<T>::LoadBGF(std::vector<T> &graphs, const std::string &graphPath, GraphFormat graphFormat) {
-    int saveVersion = 1;
-    int graphNumber;
-    std::vector<std::string> graphsNames;
-    std::vector<GraphType> graphsTypes;
-    std::vector<INDEX> graphsSizes;
-    std::vector<std::vector<std::string>> graphsNodeFeatureNames;
-    std::vector<INDEX> graphsEdges;
-    std::vector<std::vector<std::string>> graphsEdgeFeatureNames;
-    std::ifstream In(graphPath, std::ios::in | std::ios::binary);
-    std::string extension = ".bgf";
-    if (graphFormat == GraphFormat::BGFS){
-        extension = ".bgfs";
-    }
-
-            if (LoadSave::ReadBGF(extension, In, saveVersion, graphNumber, graphsNames, graphsTypes, graphsSizes,
-                                     graphsNodeFeatureNames, graphsEdges, graphsEdgeFeatureNames)) {
-                for (int i = 0; i < graphNumber; ++i) {
-                    graphs.emplace_back();
-                    T& graph = graphs.back();
-                    //Create _graph
-                    graph.Init(graphsNames[i], (int) graphsSizes[i], (int) graphsEdges[i],
-                                   (int) graphsNodeFeatureNames[i].size(), (int) graphsEdgeFeatureNames[i].size(),
-                                   graphsNodeFeatureNames[i], graphsEdgeFeatureNames[i]);
-                    graph.SetPath(graphPath);
-                    //Read the nodes
-                    for (int j = 0; j < graphsSizes[i]; ++j) {
-                        //std::cout << "Reading node " << j << " of graph " << i << std::endl;
-                        for (int k = 0; k < graphsNodeFeatureNames[i].size(); ++k) {
-                            double val = 0;
-                            if (extension == ".bgf") {
-                                In.read((char *) (&val), sizeof(double));
-                            } else if (extension == ".bgfs") {
-                                unsigned int int_val;
-                                In.read((char *) (&int_val), sizeof(unsigned int));
-                                val = int_val;
-                            }
-                            graph.ReadNodeFeatures(val, j, graphsNodeFeatureNames[i][k]);
-                            //std::cout << "Feature values: " << val;
-                        }
-                        //std::cout << std::endl;
-                    }
-                    // print nodes loaded for graph i
-                    //std::cout << "Loaded " << graphsSizes[i] << " nodes for graph " << i << std::endl;
-                    //std::cout << "Reading edges for graph " << i << std::endl;
-                    //Read the edges
-                    INDEX added_edges = 0;
-                    INDEX original_edges = graph.edges();
-                    for (INDEX j = 0; j < original_edges; ++j) {
-                        INDEX Src = 0;
-                        INDEX Dst = 0;
-                        if (extension == ".bgf") {
-                            In.read(reinterpret_cast<char *>(&Src), sizeof(INDEX));
-                            In.read(reinterpret_cast<char *>(&Dst), sizeof(INDEX));
-                            // Check for errors
-                        } else if (extension == ".bgfs") {
-                            unsigned int int_Src;
-                            unsigned int int_Dst;
-                            In.read(reinterpret_cast<char *>(&int_Src), sizeof(unsigned int));
-                            In.read(reinterpret_cast<char *>(&int_Dst), sizeof(unsigned int));
-                            Src = (INDEX) int_Src;
-                            Dst = (INDEX) int_Dst;
-                        }
-                        //std::cout << Src << " " << Dst;
-                        //if (graphsEdgeFeatureNames.size() > 0) {
-                        //    std::cout << " with features: ";
-                        //}
-                        std::vector<double> edgeData;
-                        for (int k = 0; k < graphsEdgeFeatureNames[i].size(); ++k) {
-                            double val;
-                            In.read((char *) (&val), sizeof(val));
-                            edgeData.emplace_back(val);
-                            //std::cout << val << " ";
-                        }
-                        //std::cout << std::endl;
-                        if (graph.AddEdge(Src, Dst, edgeData)) {
-                            ++added_edges;
-                        }
-                    }
-                    //std::cout << "Graph " << graph.GetName() << " with id " << i << " with " << added_edges << " edges loaded." << std::endl;
-                    graph.set_edge_num(added_edges);
-                    graph.InitLabels();
-                }
-            }
-    In.close();
-
+    LoadSave::ReadBGFGraphs(graphPath, graphFormat == GraphFormat::BGFS ? ".bgfs" : ".bgf", graphs);
 }
 
 template<typename T>
@@ -377,27 +293,11 @@ void GraphData<T>::Save(const SaveParams& saveParams) {
     }
     int counter;
     switch (saveParams.Format) {
-        case GraphFormat::BGF: {
-            int SaveVersion = 1;
-            int graphNumber = (int) this->graphData.size();
-            std::ofstream Out(saveName + ".bgf", std::ios::out | std::ios::binary);
-            Out.write((char *) (&SaveVersion), sizeof(int));
-            Out.write((char *) (&graphNumber), sizeof(int));
-            for (auto &graph: this->graphData) {
-                graph.WriteGraph(Out, saveParams);
-            }
-
-            for (auto &graph: this->graphData) {
-                graph.WriteNodeFeatures(Out, saveParams);
-                graph.WriteEdges(Out, saveParams);
-            }
-            Out.close();
-            break;
-        }
+        case GraphFormat::BGF:
         case GraphFormat::BGFS: {
             int SaveVersion = 1;
             int graphNumber = (int) this->graphData.size();
-            std::ofstream Out(saveName + ".bgfs", std::ios::out | std::ios::binary);
+            std::ofstream Out(saveName + (saveParams.Format == GraphFormat::BGF ? ".bgf" : ".bgfs"), std::ios::out | std::ios::binary);
             Out.write((char *) (&SaveVersion), sizeof(int));
             Out.write((char *) (&graphNumber), sizeof(int));
             for (auto &graph: this->graphData) {
@@ -442,88 +342,9 @@ void GraphData<T>::Save(const SaveParams& saveParams) {
 template<typename T>
 void GraphData<T>::Load(const std::string &graphPath) {
     if (std::filesystem::is_regular_file(graphPath)) {
-        std::string extension = std::filesystem::path(graphPath).extension().string();
+        const std::string extension = std::filesystem::path(graphPath).extension().string();
         if (extension == ".bgf" || extension == ".bgfs") {
-            int saveVersion = 1;
-            int graphNumber;
-            std::vector<std::string> graphsNames;
-            std::vector<GraphType> graphsTypes;
-            std::vector<INDEX> graphsSizes;
-            std::vector<std::vector<std::string>> graphsNodeFeatureNames;
-            std::vector<INDEX> graphsEdges;
-            std::vector<std::vector<std::string>> graphsEdgeFeatureNames;
-            std::ifstream In(graphPath, std::ios::in | std::ios::binary);
-
-            if (LoadSave::ReadBGF(extension, In, saveVersion, graphNumber, graphsNames, graphsTypes, graphsSizes,
-                                     graphsNodeFeatureNames, graphsEdges, graphsEdgeFeatureNames)) {
-                for (int i = 0; i < graphNumber; ++i) {
-                    this->graphData.emplace_back();
-                    T& graph = this->graphData.back();
-                    //Create _graph
-                    graph.Init(graphsNames[i], (int) graphsSizes[i], (int) graphsEdges[i],
-                                   (int) graphsNodeFeatureNames[i].size(), (int) graphsEdgeFeatureNames[i].size(),
-                                   graphsNodeFeatureNames[i], graphsEdgeFeatureNames[i]);
-                    graph.SetPath(graphPath);
-                    //Read the nodes
-                    for (int j = 0; j < graphsSizes[i]; ++j) {
-                        //std::cout << "Reading node " << j << " of graph " << i << std::endl;
-                        for (int k = 0; k < graphsNodeFeatureNames[i].size(); ++k) {
-                            double val = 0;
-                            if (extension == ".bgf") {
-                                In.read((char *) (&val), sizeof(double));
-                            } else if (extension == ".bgfs") {
-                                unsigned int int_val;
-                                In.read((char *) (&int_val), sizeof(unsigned int));
-                                val = int_val;
-                            }
-                            graph.ReadNodeFeatures(val, j, graphsNodeFeatureNames[i][k]);
-                            //std::cout << "Feature values: " << val;
-                        }
-                        //std::cout << std::endl;
-                    }
-                    // print nodes loaded for graph i
-                    //std::cout << "Loaded " << graphsSizes[i] << " nodes for graph " << i << std::endl;
-                    //std::cout << "Reading edges for graph " << i << std::endl;
-                    //Read the edges
-                    INDEX added_edges = 0;
-                    INDEX original_edges = graph.edges();
-                    for (INDEX j = 0; j < original_edges; ++j) {
-                        INDEX Src = 0;
-                        INDEX Dst = 0;
-                        if (extension == ".bgf") {
-                            In.read(reinterpret_cast<char *>(&Src), sizeof(INDEX));
-                            In.read(reinterpret_cast<char *>(&Dst), sizeof(INDEX));
-                            // Check for errors
-                        } else if (extension == ".bgfs") {
-                            unsigned int int_Src;
-                            unsigned int int_Dst;
-                            In.read(reinterpret_cast<char *>(&int_Src), sizeof(unsigned int));
-                            In.read(reinterpret_cast<char *>(&int_Dst), sizeof(unsigned int));
-                            Src = (INDEX) int_Src;
-                            Dst = (INDEX) int_Dst;
-                        }
-                        //std::cout << Src << " " << Dst;
-                        //if (graphsEdgeFeatureNames.size() > 0) {
-                        //    std::cout << " with features: ";
-                        //}
-                        std::vector<double> edgeData;
-                        for (int k = 0; k < graphsEdgeFeatureNames[i].size(); ++k) {
-                            double val;
-                            In.read((char *) (&val), sizeof(val));
-                            edgeData.emplace_back(val);
-                            //std::cout << val << " ";
-                        }
-                        //std::cout << std::endl;
-                        if (graph.AddEdge(Src, Dst, edgeData)) {
-                            ++added_edges;
-                        }
-                    }
-                    //std::cout << "Graph " << graph.GetName() << " with id " << i << " with " << added_edges << " edges loaded." << std::endl;
-                    graph.set_edge_num(added_edges);
-                    graph.InitLabels();
-                }
-            }
-            In.close();
+            LoadSave::ReadBGFGraphs(graphPath, extension, this->graphData);
         }
     }
 }

@@ -26,15 +26,18 @@ std::string CopyHarnessTestData(const std::string& name) {
 }
 }
 
-// DISABLED until the Phase 2 I/O fixes (P-18 data-graph writers ignore Format, P-21 BGF reader,
-// P-22 directed loading): the DDataGraph .edges/.data -> .bgf round trip does not reproduce the graph.
-TEST(LegacyHarness, DISABLED_DDataGraphRoundTrip) {
+TEST(LegacyHarness, DDataGraphRoundTrip) {
     const std::string dir = CopyHarnessTestData("LegacyHarness_DDataGraphRoundTrip");
     DDataGraph dataGraph = DDataGraph(dir + "DGraph.edges", LoadOptions{.withLabels = true, .labelPath = dir + "DGraph.data"});
-    dataGraph.Save({dir, "DGraph"});
-    const DDataGraph loadGraph = DDataGraph(dir + "DGraph.bgf");
-    EXPECT_TRUE(dataGraph == loadGraph);
-    // the harness also compared with GraphData<DDataGraph>(...), which does not compile until P-09
+    // the harness saved with the default format (.bgfs) but reloaded the tracked DGraph.bgf
+    for (const auto format : {GraphFormat::BGF, GraphFormat::BGFS}) {
+        dataGraph.Save({dir, "DGraph_out", format});
+        const DDataGraph loadGraph = DDataGraph(dir + (format == GraphFormat::BGF ? "DGraph_out.bgf" : "DGraph_out.bgfs"));
+        EXPECT_TRUE(dataGraph == loadGraph) << format;
+        const auto graphData = GraphData<DDataGraph>(dir + (format == GraphFormat::BGF ? "DGraph_out.bgf" : "DGraph_out.bgfs"));
+        ASSERT_EQ(graphData.graphData.size(), 1);
+        EXPECT_TRUE(dataGraph == graphData.graphData[0]) << format;
+    }
 }
 
 TEST(LegacyHarness, DGraphStructBgfBgfsRoundTrip) {

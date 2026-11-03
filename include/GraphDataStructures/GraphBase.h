@@ -219,9 +219,32 @@ struct GraphStruct{
 
     virtual void ReadNodeFeatures(double value, INDEX pos, const std::string& nodeFeatureName);
 
+    // BGF/BGFS writer parts (header, node features, edges), shared by all graph types; the format is
+    // taken from saveParams.Format. The layout is documented at LoadSave::ReadBGF.
     virtual void WriteGraph(std::ofstream& Out, const SaveParams& saveParams);
     virtual void WriteNodeFeatures(std::ofstream& Out,const SaveParams& saveParams);
     virtual void WriteEdges(std::ofstream& Out,const SaveParams& saveParams);
+
+    /// Names of the node features the writers store: "label" for labeled graphs (data graphs: their node data).
+    virtual std::vector<std::string> node_feature_names() const;
+    /// Values of the node features of node, in the order of node_feature_names() (missing values are 0).
+    virtual void node_features(NodeId node, std::vector<double>& values) const;
+    /// Names of the edge features the writers store (none for the base graph).
+    virtual std::vector<std::string> edge_feature_names() const { return {}; }
+    /// Values of the edge features of (source, destination), in the order of edge_feature_names().
+    virtual void edge_features(NodeId source, NodeId destination, std::vector<double>& values) const { (void) source; (void) destination; values.clear(); }
+    /// Calls f(source, destination) for every stored edge once: undirected edges as source <= destination
+    /// (self-loops once), directed graphs every arc. This is the edge order of all writers.
+    template <typename F>
+    void ForEachStoredEdge(F&& f) const {
+        for (NodeId source = 0; source < this->nodes(); ++source) {
+            for (const NodeId destination : this->_graph[source]) {
+                if (this->IsDirected() || destination >= source) {
+                    f(source, destination);
+                }
+            }
+        }
+    }
 
     bool GetConnectivity();
 
@@ -742,9 +765,6 @@ protected:
     INDEX add_nodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData);
 
 
-public :
-    [[deprecated]]
-    void Save_0(const std::string & graphPath = "", GraphFormat Format = GraphFormat::BINARY, bool Labeled = false, bool OnlyGraph = true, const std::string& Name = "") const;
 
 
 
@@ -1204,176 +1224,104 @@ inline void GraphStruct::Save(const SaveParams& saveParams) {
     else{
         saveName += this->_name;
     }
+    // labels are only written if the graph has them (one per node)
+    const bool labeled = this->_labels.size() == this->nodes() && this->labelType != LABEL_TYPE::UNLABELED;
     switch (saveParams.Format) {
-        case GraphFormat::BGF: {
-            int SaveVersion = 1;
-            int graphNumber = 1;
-            std::ofstream Out(saveName + ".bgf", std::ios::out | std::ios::binary);
-            Out.write((char *) (&SaveVersion), sizeof(int));
-            Out.write((char *) (&graphNumber), sizeof(int));
-            for (int i = 0; i < graphNumber; ++i) {
-                this->WriteGraph(Out, saveParams);
-            }
-
-            for (int i = 0; i < graphNumber; ++i) {
-                this->WriteNodeFeatures(Out, saveParams);
-                this->WriteEdges(Out, saveParams);
-            }
-            Out.close();
-            break;
-        }
+        case GraphFormat::BGF:
         case GraphFormat::BGFS: {
-            int SaveVersion = 1;
-            int graphNumber = 1;
-            std::ofstream Out(saveName + ".bgfs", std::ios::out | std::ios::binary);
-            Out.write((char *) (&SaveVersion), sizeof(int));
-            Out.write((char *) (&graphNumber), sizeof(int));
-            for (int i = 0; i < graphNumber; ++i) {
-                this->WriteGraph(Out, saveParams);
-            }
-
-            for (int i = 0; i < graphNumber; ++i) {
-                this->WriteNodeFeatures(Out, saveParams);
-                this->WriteEdges(Out, saveParams);
-            }
-            Out.close();
+            const int SaveVersion = 1;
+            const int graphNumber = 1;
+            std::ofstream Out(saveName + (saveParams.Format == GraphFormat::BGF ? ".bgf" : ".bgfs"), std::ios::out | std::ios::binary);
+            Out.write(reinterpret_cast<const char *>(&SaveVersion), sizeof(int));
+            Out.write(reinterpret_cast<const char *>(&graphNumber), sizeof(int));
+            this->WriteGraph(Out, saveParams);
+            this->WriteNodeFeatures(Out, saveParams);
+            this->WriteEdges(Out, saveParams);
             break;
         }
         case GraphFormat::BINARY: {
+            // layout: uint32 name length, name, GraphType, INDEX nodes, INDEX edges, edges as INDEX pairs
+            // (undirected: source <= destination, directed: every arc), bool labeled, labels (Label) if
+            // labeled, bool "only graph" (always true)
             std::ofstream Out(saveName + ".bin", std::ios::out | std::ios::binary);
             const std::string graphName = this->_name;
-            unsigned int stringLength = graphName.length();
-            GraphType Type = this->graphType;
-            Out.write((char *) (&stringLength), sizeof(stringLength));
+            const auto stringLength = static_cast<unsigned int>(graphName.length());
+            const GraphType Type = this->graphType;
+            Out.write(reinterpret_cast<const char *>(&stringLength), sizeof(stringLength));
             Out.write(graphName.c_str(), stringLength);
-            Out.write((char *) (&Type), sizeof(GraphType));
-            auto Size = (INDEX) this->nodes();
-            INDEX Edges = this->edges();
-            Out.write((char *) (&Size), sizeof(INDEX));
-            Out.write((char *) (&Edges), sizeof(INDEX));
-            INDEX Src = 0;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    if (Dst >= Src) { // self-loops are stored once
-                        Out.write((char *) (&Src), sizeof(INDEX));
-                        Out.write((char *) (&Dst), sizeof(INDEX));
-                    }
-                }
-                ++Src;
-            }
-            Out.write((char *) (&saveParams.Labeled), sizeof(bool));
-            if (saveParams.Labeled) {
+            Out.write(reinterpret_cast<const char *>(&Type), sizeof(GraphType));
+            const INDEX Size = this->nodes();
+            const INDEX Edges = this->edges();
+            Out.write(reinterpret_cast<const char *>(&Size), sizeof(INDEX));
+            Out.write(reinterpret_cast<const char *>(&Edges), sizeof(INDEX));
+            this->ForEachStoredEdge([&Out](INDEX Src, INDEX Dst) {
+                Out.write(reinterpret_cast<const char *>(&Src), sizeof(INDEX));
+                Out.write(reinterpret_cast<const char *>(&Dst), sizeof(INDEX));
+            });
+            const bool writeLabels = saveParams.Labeled && labeled;
+            Out.write(reinterpret_cast<const char *>(&writeLabels), sizeof(bool));
+            if (writeLabels) {
                 for (auto const &L: labels()) {
-                    Out.write((char *) (&L), sizeof(Label));
+                    Out.write(reinterpret_cast<const char *>(&L), sizeof(Label));
                 }
             }
             const bool onlyGraph = true;
             Out.write(reinterpret_cast<const char *>(&onlyGraph), sizeof(onlyGraph));
-            Out.close();
             break;
         }
         case GraphFormat::EDGES: {
             std::ofstream Out(saveName + ".edges", std::ios::out);
-            INDEX Src = 0;
             bool FirstLine = true;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    if (Dst >= Src) { // self-loops are stored once
-                        if (!FirstLine) {
-                            Out << "\n";
-                        }
-                        Out << Src << " " << Dst;
-                        FirstLine = false;
-                    }
+            this->ForEachStoredEdge([&Out, &FirstLine](INDEX Src, INDEX Dst) {
+                if (!FirstLine) {
+                    Out << '\n';
                 }
-                ++Src;
-            }
+                Out << Src << " " << Dst;
+                FirstLine = false;
+            });
             break;
         }
         case GraphFormat::PEREGRINE_SMALL: {
-            std::cout << saveName + ".peregrine";
+            // one edge per line: "u label(u) v label(v)" for labeled graphs, "u v" otherwise
             std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            INDEX id = 0;
-            if (labelType != LABEL_TYPE::UNLABELED) {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << label(NodeCounter) << " " << Node << " " << label(Node);
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
+            bool FirstLine = true;
+            this->ForEachStoredEdge([&](INDEX Src, INDEX Dst) {
+                if (!FirstLine) {
+                    Out << '\n';
                 }
-            } else {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (EdgeCounter > 0) {
-                            Out << std::endl;
-                        }
-                        if (NodeCounter < Node) {
-                            Out << NodeCounter << " " << Node;
-                        }
-                        ++EdgeCounter;
-                    }
-                    ++NodeCounter;
+                FirstLine = false;
+                if (labeled) {
+                    Out << Src << " " << label(Src) << " " << Dst << " " << label(Dst);
+                } else {
+                    Out << Src << " " << Dst;
                 }
-
-            }
-            Out.close();
+            });
             break;
         }
         case GraphFormat::PEREGRINE_DATA: {
-            std::cout << saveName + ".peregrine" << std::endl;
+            // edges "u v" plus, for labeled graphs, a .peregrine_label file with "node label" lines
             std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            INDEX id = 0;
-            if (labelType != LABEL_TYPE::UNLABELED) {
-                std::ofstream OutLabels(saveParams.graphPath + this->_name + ".peregrine_label", std::ios::out);
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    OutLabels << NodeCounter << label(NodeCounter) << std::endl;
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << Node;
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
+            bool FirstLine = true;
+            this->ForEachStoredEdge([&](INDEX Src, INDEX Dst) {
+                if (!FirstLine) {
+                    Out << '\n';
                 }
-            } else {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << Node;
-                            //std::cout << NodeCounter << " " << Node << std::endl;
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
+                FirstLine = false;
+                Out << Src << " " << Dst;
+            });
+            if (labeled) {
+                std::ofstream OutLabels(saveName + ".peregrine_label", std::ios::out);
+                for (NodeId node = 0; node < this->nodes(); ++node) {
+                    OutLabels << node << " " << label(node) << '\n';
                 }
             }
-            Out.close();
             break;
         }
         case GraphFormat::DIMACS:
-            break;
         case GraphFormat::AIDS:
-            break;
+        case GraphFormat::GRAPHLIST:
+            throw std::invalid_argument("Save: writing the format " + [&] { std::ostringstream os; os << saveParams.Format; return os.str(); }() +
+                                        " is not supported");
     }
 }
 
@@ -1463,79 +1411,8 @@ inline void GraphStruct::Load(const std::string &graphPath, const LoadOptions& o
         this->_path = std::filesystem::path(path).remove_filename().string();
         std::string extension = std::filesystem::path(path).extension().string();
         if (extension == ".bgf" || extension == ".bgfs") {
-            int saveVersion = 1;
-            int graphNumber;
-            std::vector<std::string> graphsNames;
-            std::vector<GraphType> graphsTypes;
-            std::vector<INDEX> graphsSizes;
-            std::vector<std::vector<std::string>> graphsNodeFeatureNames;
-            std::vector<INDEX> graphsEdges;
-            std::vector<std::vector<std::string>> graphsEdgeFeatureNames;
-            std::ifstream In(path, std::ios::in | std::ios::binary);
-
-            if (LoadSave::ReadBGF(extension, In, saveVersion, graphNumber, graphsNames, graphsTypes, graphsSizes,
-                                     graphsNodeFeatureNames, graphsEdges, graphsEdgeFeatureNames)) {
-                for (int i = 0; i < graphNumber; ++i) {
-                    //Create _graph
-                    if (i == graphId) {
-                        this->Init(graphsNames[i], (int) graphsSizes[i], (int) graphsEdges[i],
-                                   (int) graphsNodeFeatureNames[i].size(), (int) graphsEdgeFeatureNames[i].size(),
-                                   graphsNodeFeatureNames[i], graphsEdgeFeatureNames[i]);
-                    }
-                    //Read the nodes
-                    for (int j = 0; j < graphsSizes[i]; ++j) {
-                        for (int k = 0; k < graphsNodeFeatureNames[i].size(); ++k) {
-                            double val;
-                            if (extension == ".bgf") {
-                                In.read((char *) (&val), sizeof(double));
-                            } else if (extension == ".bgfs") {
-                                unsigned int int_val;
-                                In.read((char *) (&int_val), sizeof(unsigned int));
-                                val = int_val;
-                            }
-                            if (i == graphId) {
-                                this->ReadNodeFeatures(val, j, graphsNodeFeatureNames[i][k]);
-                            }
-                        }
-                    }
-                    //Read the edges
-                    INDEX added_edges = 0;
-                    INDEX original_edges = this->_edges;
-                    for (INDEX j = 0; j < original_edges; ++j) {
-                        INDEX Src = 0;
-                        INDEX Dst = 0;
-                        if (extension == ".bgf") {
-                            In.read((char *) (&Src), sizeof(INDEX));
-                            In.read((char *) (&Dst), sizeof(INDEX));
-                        } else if (extension == ".bgfs") {
-                            unsigned int int_Src;
-                            unsigned int int_Dst;
-                            In.read((char *) (&int_Src), sizeof(unsigned int));
-                            In.read((char *) (&int_Dst), sizeof(unsigned int));
-                            Src = int_Src;
-                            Dst = int_Dst;
-                        }
-
-                        std::vector<double> edgeData;
-                        for (int k = 0; k < graphsEdgeFeatureNames[i].size(); ++k) {
-                            double val;
-                            In.read((char *) (&val), sizeof(double));
-                            edgeData.emplace_back(val);
-                        }
-                        if (graphId == i) {
-                            if (this->AddEdge(Src, Dst, edgeData)) {
-                                ++added_edges;
-                            }
-                        }
-                    }
-                    this->_edges = added_edges;
-
-                    if (graphId == i) {
-                        this->InitLabels();
-                    }
-                }
-            }
-            In.close();
+            // reads graph 0 of the file (validated, see LoadSave::ReadBGF)
+            LoadSave::ReadBGFGraph(path, extension, *this, 0);
         }
         else if (extension == ".bin") {
             std::ifstream In(path, std::ios::in | std::ios::binary);
@@ -1572,8 +1449,12 @@ inline void GraphStruct::Load(const std::string &graphPath, const LoadOptions& o
                 }
                 ++Id;
             }
-            bool Labeled;
+            bool Labeled = false;
             In.read((char *) (&Labeled), sizeof(bool));
+            if (Labeled && !withLabels) {
+                // skip the labels, so that the trailing flag is read from the right position (A-M4)
+                In.seekg(static_cast<std::streamoff>(nodes() * sizeof(Label)), std::ios::cur);
+            }
             if (Labeled && withLabels) {
                 Label L;
                 for (INDEX i = 0; i < nodes(); ++i) {
@@ -1874,163 +1755,6 @@ inline void GraphStruct::Load(const std::string &graphPath, const LoadOptions& o
 
 }
 
-/// Deprecated Save _graph in certain path and format
-/// \param graphPath
-/// \param Format
-/// \param Labeled
-/// \param OnlyGraph
-/// \param Name
-inline void GraphStruct::Save_0(const std::string &graphPath, GraphFormat Format, bool Labeled, bool OnlyGraph, const std::string& Name) const {
-    int SaveVersion = 0;
-    std::string saveName;
-    if (graphPath.empty()) {
-        if (!this->_path.empty()) {
-            saveName = this->_path + this->_name;
-        } else {
-            return;
-        }
-    }
-    else {
-        saveName = graphPath + this->_name;
-    }
-    if (!Name.empty()) {
-        saveName = graphPath + Name;
-    }
-    switch (Format) {
-        case GraphFormat::BINARY: {
-            std::ofstream Out(saveName + ".bin", std::ios::out | std::ios::binary);
-            const std::string graphName = this->_name;
-            unsigned int stringLength = graphName.length();
-            GraphType Type = this->graphType;
-            Out.write((char *) (&stringLength), sizeof(stringLength));
-            Out.write(graphName.c_str(), stringLength);
-            Out.write((char *) (&Type), sizeof(GraphType));
-            auto Size = (INDEX) this->nodes();
-            INDEX Edges = this->edges();
-            Out.write((char *) (&Size), sizeof(INDEX));
-            Out.write((char *) (&Edges), sizeof(INDEX));
-            INDEX Src = 0;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    if (Dst >= Src) { // self-loops are stored once
-                        Out.write((char *) (&Src), sizeof(INDEX));
-                        Out.write((char *) (&Dst), sizeof(INDEX));
-                    }
-                }
-                ++Src;
-            }
-            Out.write((char *) (&Labeled), sizeof(bool));
-            if (Labeled) {
-                for (auto const &L: labels()) {
-                    Out.write((char *) (&L), sizeof(Label));
-                }
-            }
-            Out.write((char *) (&OnlyGraph), sizeof(bool));
-            if (!OnlyGraph) {
-            }
-            Out.close();
-            break;
-        }
-        case GraphFormat::EDGES: {
-            std::ofstream Out(saveName + ".edges", std::ios::out);
-            INDEX Src = 0;
-            bool FirstLine = true;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    if (Dst >= Src) { // self-loops are stored once
-                        if (!FirstLine) {
-                            Out << "\n";
-                        }
-                        Out << Src << " " << Dst;
-                        FirstLine = false;
-                    }
-                }
-                ++Src;
-            }
-        }
-        case GraphFormat::PEREGRINE_SMALL: {
-            std::cout << saveName + ".peregrine";
-            std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            INDEX id = 0;
-            if (labelType != LABEL_TYPE::UNLABELED) {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << label(NodeCounter) << " " << Node << " " << label(Node);
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
-                }
-            } else {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (EdgeCounter > 0) {
-                            Out << std::endl;
-                        }
-                        if (NodeCounter < Node) {
-                            Out << NodeCounter << " " << Node;
-                        }
-                        ++EdgeCounter;
-                    }
-                    ++NodeCounter;
-                }
-
-            }
-            Out.close();
-            break;
-        }
-        case GraphFormat::PEREGRINE_DATA: {
-            std::cout << saveName + ".peregrine" << std::endl;
-            std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            INDEX id = 0;
-            if (labelType != LABEL_TYPE::UNLABELED) {
-                std::ofstream OutLabels(graphPath + this->_name + ".peregrine_label", std::ios::out);
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    OutLabels << NodeCounter << label(NodeCounter) << std::endl;
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << Node;
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
-                }
-            } else {
-                NodeId NodeCounter = 0;
-                INDEX EdgeCounter = 0;
-                for (auto const &Nodes: this->_graph) {
-                    for (auto Node: Nodes) {
-                        if (NodeCounter < Node) {
-                            if (EdgeCounter > 0) {
-                                Out << std::endl;
-                            }
-                            Out << NodeCounter << " " << Node;
-                            //std::cout << NodeCounter << " " << Node << std::endl;
-                            ++EdgeCounter;
-                        }
-                    }
-                    ++NodeCounter;
-                }
-            }
-            Out.close();
-            break;
-        }
-    }
-}
-
 inline void GraphStruct::SetName(const std::string &name) {
     this->_name = name;
 }
@@ -2046,102 +1770,93 @@ inline void GraphStruct::InitLabels() {
     }
 }
 
+inline std::vector<std::string> GraphStruct::node_feature_names() const {
+    // labels are advertised only if every node has one (C1-18)
+    if (this->_labels.size() == this->nodes() && this->labelType != LABEL_TYPE::UNLABELED) {
+        return {"label"};
+    }
+    return {};
+}
+
+inline void GraphStruct::node_features(const NodeId node, std::vector<double>& values) const {
+    values.clear();
+    if (this->_labels.size() == this->nodes() && this->labelType != LABEL_TYPE::UNLABELED) {
+        values.push_back(static_cast<double>(this->_labels[node]));
+    }
+}
+
 inline void GraphStruct::WriteGraph(std::ofstream& Out, const SaveParams& saveParams) {
+    const bool shortFormat = saveParams.Format == GraphFormat::BGFS;
+    auto writeCount = [&Out, shortFormat](INDEX value) {
+        if (shortFormat) {
+            const auto short_value = static_cast<unsigned int>(value);
+            Out.write(reinterpret_cast<const char *>(&short_value), sizeof(short_value));
+        } else {
+            Out.write(reinterpret_cast<const char *>(&value), sizeof(INDEX));
+        }
+    };
+    auto writeNames = [&Out](const std::vector<std::string>& names) {
+        const auto number = static_cast<unsigned int>(names.size());
+        Out.write(reinterpret_cast<const char *>(&number), sizeof(unsigned int));
+        for (const auto& name : names) {
+            const auto length = static_cast<unsigned int>(name.length());
+            Out.write(reinterpret_cast<const char *>(&length), sizeof(unsigned int));
+            Out.write(name.c_str(), length);
+        }
+    };
     const std::string graphName = this->_name;
-    unsigned int stringLength = graphName.length();
-    GraphType Type = this->graphType;
-    auto Size = this->nodes();
-    unsigned int nodeFeatures;
-    std::vector<std::string> nodeFeatureNames;
-
-    Out.write(reinterpret_cast<char *>(&stringLength), sizeof(unsigned int));
+    const auto stringLength = static_cast<unsigned int>(graphName.length());
+    const GraphType Type = this->graphType;
+    Out.write(reinterpret_cast<const char *>(&stringLength), sizeof(unsigned int));
     Out.write(graphName.c_str(), stringLength);
-    Out.write(reinterpret_cast<char *>(&Type), sizeof(GraphType));
-
-    if(saveParams.Format == GraphFormat::BGF) {
-        Out.write(reinterpret_cast<char *>(&Size), sizeof(INDEX));
-    }
-    else if(saveParams.Format == GraphFormat::BGFS) {
-        unsigned int int_size = static_cast<unsigned int>(Size);
-        Out.write(reinterpret_cast<char *>(&int_size), sizeof(int_size));
-    }
-
-    nodeFeatures = 0;
-    if (saveParams.Labeled || _labels.size() == _nodes) {
-        nodeFeatures = 1;
-        nodeFeatureNames.emplace_back("label");
-    }
-    Out.write(reinterpret_cast<char *>(&nodeFeatures), sizeof(unsigned int));
-
-    for (int j = 0; j < nodeFeatures; ++j) {
-        unsigned int nodeFeatureStringLength = nodeFeatureNames[j].length();
-        Out.write(reinterpret_cast<char *>(&nodeFeatureStringLength), sizeof(unsigned int));
-        Out.write(nodeFeatureNames[j].c_str(), nodeFeatureStringLength);
-    }
-
-    auto Edges = this->edges();
-    if(saveParams.Format == GraphFormat::BGF) {
-        Out.write(reinterpret_cast<char *>(&Edges), sizeof(INDEX));
-    }
-    else if(saveParams.Format == GraphFormat::BGFS) {
-        auto int_edges = (unsigned int) Edges;
-        Out.write(reinterpret_cast<char *>(&int_edges), sizeof(unsigned int));
-    }
-
-    unsigned int edgeFeatures = 0;
-    std::vector<std::string> edgeFeatureNames = {};
-    Out.write(reinterpret_cast<char *>(&edgeFeatures), sizeof(unsigned int));
-    for (int j = 0; j < edgeFeatures; ++j) {
-        unsigned int edgeFeatureStringLength = edgeFeatureNames[j].length();
-        Out.write(reinterpret_cast<char *>(&edgeFeatureStringLength), sizeof(unsigned int));
-        Out.write(edgeFeatureNames[j].c_str(), edgeFeatureStringLength);
-    }
-
+    Out.write(reinterpret_cast<const char *>(&Type), sizeof(GraphType));
+    writeCount(this->nodes());
+    writeNames(this->node_feature_names());
+    // number of edge records written by WriteEdges (self-loops once)
+    INDEX records = 0;
+    this->ForEachStoredEdge([&records](INDEX, INDEX) { ++records; });
+    writeCount(records);
+    writeNames(this->edge_feature_names());
 }
 
 inline void GraphStruct::WriteNodeFeatures(std::ofstream& Out, const SaveParams &saveParams) {
-    unsigned int nodeFeatures = 0;
-    if (saveParams.Labeled || this->_labels.size() == nodes()) {
-        nodeFeatures = 1;
-        for (int j = 0; j < this->nodes(); ++j) {
-            for (int k = 0; k < nodeFeatures; ++k) {
-                if (saveParams.Format == GraphFormat::BGF) {
-                    auto label = (double) this->labels()[j];
-                    Out.write((char *) (&label), sizeof(double));
-                }
-                else if(saveParams.Format == GraphFormat::BGFS){
-                    auto label = (unsigned int) this->labels()[j];
-                    Out.write((char *) (&label), sizeof(unsigned int));
-                }
+    const auto features = this->node_feature_names().size();
+    std::vector<double> values;
+    for (NodeId node = 0; node < this->nodes(); ++node) {
+        this->node_features(node, values);
+        values.resize(features, 0.0);
+        for (const double value : values) {
+            if (saveParams.Format == GraphFormat::BGFS) {
+                // BGFS stores node features as unsigned int
+                const auto short_value = static_cast<unsigned int>(value);
+                Out.write(reinterpret_cast<const char *>(&short_value), sizeof(unsigned int));
+            } else {
+                Out.write(reinterpret_cast<const char *>(&value), sizeof(double));
             }
         }
     }
-
 }
 
 inline void GraphStruct::WriteEdges(std::ofstream& Out, const SaveParams &saveParams) {
-    INDEX Src = 0;
-    for (auto const &edges: this->_graph) {
-        for (auto Dst: edges) {
-            if (Dst >= Src) { // self-loops are stored once
-                if (saveParams.Format == GraphFormat::BGF) {
-                    Out.write((char *) (&Src), sizeof(INDEX));
-                    Out.write((char *) (&Dst), sizeof(INDEX));
-                }
-                else if (saveParams.Format == GraphFormat::BGFS){
-                    auto int_src = static_cast<unsigned int>(Src);
-                    auto int_dst = static_cast<unsigned int>(Dst);
-                    Out.write((char *) (&int_src), sizeof(unsigned int));
-                    Out.write((char *) (&int_dst), sizeof(unsigned int));
-                }
-                unsigned int edgeFeatures = 0;
-                for (int j = 0; j < edgeFeatures; ++j) {
-                    //Out.write((char *) (&Src), sizeof(INDEX));
-                }
-            }
+    const auto features = this->edge_feature_names().size();
+    std::vector<double> values;
+    this->ForEachStoredEdge([&](INDEX Src, INDEX Dst) {
+        if (saveParams.Format == GraphFormat::BGFS) {
+            const auto short_src = static_cast<unsigned int>(Src);
+            const auto short_dst = static_cast<unsigned int>(Dst);
+            Out.write(reinterpret_cast<const char *>(&short_src), sizeof(unsigned int));
+            Out.write(reinterpret_cast<const char *>(&short_dst), sizeof(unsigned int));
+        } else {
+            Out.write(reinterpret_cast<const char *>(&Src), sizeof(INDEX));
+            Out.write(reinterpret_cast<const char *>(&Dst), sizeof(INDEX));
         }
-        ++Src;
-    }
+        if (features > 0) {
+            // edge features are doubles in both formats
+            this->edge_features(Src, Dst, values);
+            values.resize(features, 0.0);
+            Out.write(reinterpret_cast<const char *>(values.data()), static_cast<std::streamsize>(features * sizeof(double)));
+        }
+    });
 }
 
 inline bool GraphStruct::GetConnectivity() {

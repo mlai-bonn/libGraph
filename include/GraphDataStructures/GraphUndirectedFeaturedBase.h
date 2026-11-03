@@ -49,14 +49,15 @@ struct UDataGraph : GraphStruct{
 
     using GraphStruct::Load;
     void Load(const std::string & graphPath, const LoadOptions& options) override;
-    void Save(const SaveParams& saveParams) override;
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
     void ReadNodeFeatures(double value, INDEX pos, const std::string& nodeFeatureName) override;
 
-    void WriteGraph(std::ofstream& Out, const SaveParams& saveParams) override;
-    void WriteNodeFeatures(std::ofstream& Out,const SaveParams& saveParams) override;
-    void WriteEdges(std::ofstream& Out,const SaveParams& saveParams) override;
+    // writers: the node data (plus "label" for labeled graphs without a label column) and the edge data
+    std::vector<std::string> node_feature_names() const override;
+    void node_features(NodeId node, std::vector<double>& values) const override;
+    std::vector<std::string> edge_feature_names() const override;
+    void edge_features(NodeId source, NodeId destination, std::vector<double>& values) const override;
 
     // Graph Manipulation
     // Graph manipulation (functions that change the underlying graph data)
@@ -299,10 +300,6 @@ inline void UDataGraph::Load(const std::string &graphPath, const LoadOptions& op
     else{
         std::cout << "Graph path is not a valid path!" << std::endl;
     }
-}
-
-inline void UDataGraph::Save(const SaveParams& saveParams) {
-    GraphStruct::Save(saveParams);
 }
 
 /// Get the data of an edge using the data type
@@ -597,85 +594,51 @@ inline void UDataGraph::ReadNodeFeatures(double value, INDEX pos, const std::str
 }
 
 
-inline void UDataGraph::WriteGraph(std::ofstream& Out, const SaveParams& saveParams){
-    const std::string graphName = this->_name;
-    unsigned int stringLength = graphName.length();
-    GraphType Type = this->graphType;
-    auto Size = this->nodes();
-    unsigned int numFeatures = 0;
-    std::vector<std::string> featureNames;
-
-    Out.write((char *) (&stringLength), sizeof(stringLength));
-    Out.write(graphName.c_str(), stringLength);
-    Out.write((char *) (&Type), sizeof(GraphType));
-    Out.write((char *) (&Size), sizeof(INDEX));
-
-    numFeatures = this->_node_data_size;
-    featureNames.resize(numFeatures);
-    for (auto &[n, id] : this->_node_data_names) {
-        featureNames[id] = n;
+inline std::vector<std::string> UDataGraph::node_feature_names() const {
+    std::vector<std::string> names(static_cast<std::size_t>(this->_node_data_size));
+    for (const auto& [name, id] : this->_node_data_names) {
+        if (id >= 0 && static_cast<std::size_t>(id) < names.size()) {
+            names[static_cast<std::size_t>(id)] = name;
+        }
     }
-
-    Out.write((char *) (&numFeatures), sizeof(unsigned int));
-    for (int j = 0; j < numFeatures; ++j) {
-        unsigned int nodeFeatureStringLength = featureNames[j].length();
-        Out.write((char *) (&nodeFeatureStringLength), sizeof(nodeFeatureStringLength));
-        Out.write(featureNames[j].c_str(), nodeFeatureStringLength);
+    // labeled graphs whose node data has no label column also store their labels
+    if (this->_labels.size() == this->nodes() && this->labelType != LABEL_TYPE::UNLABELED &&
+        this->_node_data_names.find("label") == this->_node_data_names.end()) {
+        names.emplace_back("label");
     }
+    return names;
+}
 
-    numFeatures = 0;
-    featureNames.clear();
-    auto Edges = this->edges();
-    Out.write((char *) (&Edges), sizeof(INDEX));
-
-    numFeatures = this->_edge_data_size;
-    featureNames.resize(numFeatures);
-    for (auto &[e, id] : this->_edge_data_names) {
-        featureNames[id] = e;
+inline void UDataGraph::node_features(const NodeId node, std::vector<double>& values) const {
+    values.assign(static_cast<std::size_t>(this->_node_data_size), 0.0);
+    if (node < this->_node_data.size()) {
+        const auto& data = this->_node_data[node];
+        std::copy_n(data.begin(), std::min(data.size(), values.size()), values.begin());
     }
-
-    Out.write(reinterpret_cast<char *>(&numFeatures), sizeof(unsigned int));
-    for (int j = 0; j < numFeatures; ++j) {
-        unsigned int edgeFeatureStringLength = featureNames[j].length();
-        Out.write(reinterpret_cast<char *>(&edgeFeatureStringLength), sizeof(edgeFeatureStringLength));
-        Out.write(featureNames[j].c_str(), edgeFeatureStringLength);
+    if (this->_labels.size() == this->nodes() && this->labelType != LABEL_TYPE::UNLABELED &&
+        this->_node_data_names.find("label") == this->_node_data_names.end()) {
+        values.push_back(static_cast<double>(this->_labels[node]));
     }
 }
 
-inline void UDataGraph::WriteNodeFeatures(std::ofstream& Out,const SaveParams& saveParams){
-    for (int j = 0; j < this->nodes(); ++j) {
-        for (int k = 0; k < _node_data_size; ++k) {
-            auto val = _node_data[j][k];
-            Out.write(reinterpret_cast<char *>(&val), sizeof(double));
+inline std::vector<std::string> UDataGraph::edge_feature_names() const {
+    std::vector<std::string> names(static_cast<std::size_t>(this->_edge_data_size));
+    for (const auto& [name, id] : this->_edge_data_names) {
+        if (id >= 0 && static_cast<std::size_t>(id) < names.size()) {
+            names[static_cast<std::size_t>(id)] = name;
+        }
+    }
+    return names;
+}
+
+inline void UDataGraph::edge_features(const NodeId source, const NodeId destination, std::vector<double>& values) const {
+    // missing data (edges added without data) is written as zeros; it used to be read out of range
+    values.assign(static_cast<std::size_t>(this->_edge_data_size), 0.0);
+    if (const auto it = this->_edge_data.find(source); it != this->_edge_data.end()) {
+        if (const auto jt = it->second.find(destination); jt != it->second.end()) {
+            std::copy_n(jt->second.begin(), std::min(jt->second.size(), values.size()), values.begin());
         }
     }
 }
-
-inline void UDataGraph::WriteEdges(std::ofstream& Out,const SaveParams& saveParams){
-    INDEX Src = 0;
-    for (auto const &edges: this->_graph) {
-        for (auto Dst: edges) {
-            if (Dst >= Src) {
-                //std::cout << "Saving Edge " << Src << " " << Dst << std::endl;
-                if (saveParams.Format == GraphFormat::BGF) {
-                    Out.write((char *) (&Src), sizeof(INDEX));
-                    Out.write((char *) (&Dst), sizeof(INDEX));
-                }
-                else if (saveParams.Format == GraphFormat::BGFS){
-                    auto int_src = static_cast<unsigned int>(Src);
-                    auto int_dst = static_cast<unsigned int>(Dst);
-                    Out.write((char *) (&int_src), sizeof(unsigned int));
-                    Out.write((char *) (&int_dst), sizeof(unsigned int));
-                }
-                for (int j = 0; j < _edge_data_size; ++j) {
-                    auto val = _edge_data[Src][Dst][j];
-                    Out.write(reinterpret_cast<char *>(&val), sizeof(val));
-                }
-            }
-        }
-        ++Src;
-    }
-}
-
 
 #endif //GRAPHUNDIRECTEDFEATUREBASE

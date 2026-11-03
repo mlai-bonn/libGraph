@@ -21,7 +21,6 @@ struct DGraphStruct : public GraphStruct {
     using GraphStruct::Load;
     void Load(const std::string &graphPath, const LoadOptions& options) override;
     bool IsDirected() const override { return true; }
-    void Save(const SaveParams& saveParams) override;
 
     void Init(const std::string& name, int size, int edges, int nodeFeatures, int edgeFeatures, const std::vector<std::string>& nodeFeatureNames, const std::vector<std::string>& edgeFeatureNames) override;
 
@@ -36,7 +35,6 @@ struct DGraphStruct : public GraphStruct {
 
 
     void ReadNodeFeatures(double value, INDEX pos, const std::string& nodeFeatureName) override;
-    void WriteEdges(std::ofstream& Out,const SaveParams& saveParams) override;
     void Reset(INDEX size) override;
 
 
@@ -268,83 +266,6 @@ inline void DGraphStruct::Load(const std::string &graphPath, const LoadOptions& 
     }
 }
 
-inline void DGraphStruct::Save(const SaveParams& saveParams) {
-    std::string saveName;
-    if (saveParams.graphPath.empty()) {
-        if (!this->_path.empty()) {
-            saveName = this->_path + this->_name;
-        } else {
-            return;
-        }
-    } else {
-        saveName = saveParams.graphPath + this->_name;
-    }
-    if (!saveParams.Name.empty()) {
-        saveName = saveParams.graphPath + saveParams.Name;
-    }
-    switch (saveParams.Format) {
-        case GraphFormat::BGF: {
-            GraphStruct::Save(saveParams);
-            break;
-        }
-        case GraphFormat::BGFS: {
-            GraphStruct::Save(saveParams);
-            break;
-        }
-        case GraphFormat::BINARY: {
-            std::ofstream Out(saveName + ".bin", std::ios::out | std::ios::binary);
-            const std::string graphName = this->_name;
-            unsigned int stringLength = graphName.length();
-            GraphType Type = this->graphType;
-            Out.write((char *) (&stringLength), sizeof(stringLength));
-            Out.write(graphName.c_str(), stringLength);
-            Out.write((char *) (&Type), sizeof(GraphType));
-            auto Size = (INDEX) this->nodes();
-            INDEX Edges = this->edges();
-            Out.write((char *) (&Size), sizeof(INDEX));
-            Out.write((char *) (&Edges), sizeof(INDEX));
-            INDEX Src = 0;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    Out.write((char *) (&Src), sizeof(INDEX));
-                    Out.write((char *) (&Dst), sizeof(INDEX));
-                }
-                ++Src;
-            }
-            Out.write((char *) (&saveParams.Labeled), sizeof(bool));
-            if (saveParams.Labeled) {
-                for (auto const &L: labels()) {
-                    Out.write((char *) (&L), sizeof(Label));
-                }
-            }
-            const bool onlyGraph = true;
-            Out.write(reinterpret_cast<const char *>(&onlyGraph), sizeof(onlyGraph));
-            Out.close();
-            break;
-        }
-        case GraphFormat::EDGES: {
-            std::ofstream Out(saveName + ".edges", std::ios::out);
-            INDEX Src = 0;
-            bool FirstLine = true;
-            for (auto const &edges: this->_graph) {
-                for (auto Dst: edges) {
-                    if (!FirstLine) {
-                        Out << "\n";
-                    }
-                    Out << Src << " " << Dst;
-                    FirstLine = false;
-                }
-                ++Src;
-            }
-            break;
-        }
-        case GraphFormat::PEREGRINE_DATA:
-            break;
-        case GraphFormat::PEREGRINE_SMALL:
-            break;
-    }
-}
-
 inline void DGraphStruct::Init(const std::string &name, int size, int edges, int nodeFeatures, int edgeFeatures,
                         const std::vector<std::string> &nodeFeatureNames,
                         const std::vector<std::string> &edgeFeatureNames) {
@@ -377,31 +298,5 @@ inline void DGraphStruct::on_node_removed(const NodeId nodeId) {
 inline void DGraphStruct::ReadNodeFeatures(double value, INDEX pos, const std::string &nodeFeatureName) {
     GraphStruct::ReadNodeFeatures(value, pos, nodeFeatureName);
 }
-
-inline void DGraphStruct::WriteEdges(std::ofstream& Out, const SaveParams& saveParams){
-    INDEX Src = 0;
-    for (auto const &edges: this->_graph) {
-        for (auto Dst: edges) {
-            if (saveParams.Format == GraphFormat::BGF) {
-                Out.write((char *) (&Src), sizeof(INDEX));
-                Out.write((char *) (&Dst), sizeof(INDEX));
-            }
-            else{
-                auto int_Src = (unsigned int) Src;
-                Out.write((char *) (&int_Src), sizeof(unsigned int));
-                auto int_Dst = (unsigned int) Dst;
-                Out.write((char *) (&int_Dst), sizeof(unsigned int));
-            }
-            unsigned int edgeFeatures = 0;
-            for (int j = 0; j < edgeFeatures; ++j) {
-                //Out.write((char *) (&Src), sizeof(INDEX));
-            }
-        }
-        ++Src;
-    }
-}
-
-
-
 
 #endif //GRAPH_DIRECTED_BASE_H
