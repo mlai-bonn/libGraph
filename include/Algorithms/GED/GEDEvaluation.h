@@ -5,6 +5,8 @@
 #ifndef GED_EVALUATION_H
 #define GED_EVALUATION_H
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <numeric>
 #include <random>
 #include <set>
@@ -204,6 +206,14 @@ inline void GEDEvaluation<T>::get_edit_operations(std::unordered_set<EditOperati
 template <typename T>
 inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bool connected_only, std::vector<EditPathStrategy> strategies) const
 {
+    // P-42: the strategy list is normalised here (duplicates dropped, missing kinds filled in with their
+    // Random* version) and an invalid list throws, instead of silently producing an incomplete path.
+    {
+        std::string error;
+        if (!ged_detail::NormalizeStrategies(strategies, error)) {
+            throw std::invalid_argument("get_edit_path: invalid strategy list: " + error);
+        }
+    }
     // connected_only does not change the path itself: CreateAllEditPaths filters the disconnected graphs.
     // Here it only decides whether the connectivity of every step graph is computed (and cached).
     bool delete_isolated_nodes = false;
@@ -229,17 +239,15 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
     edit_path.target_to_current = node_mapping.second;
     edit_path.node_mapping = node_mapping;
 
-    // get a random order of the edit_path.edit_operations and store it in edit_path.remaining_operations
+    // P-27/C4-17: start from the canonical (sorted) order, so the shuffled order depends only on the seed
+    // and not on the hash function or on the standard library's unordered_set iteration order. The shuffle
+    // and the random positions use ged_detail's portable routines instead of std::shuffle and
+    // std::uniform_int_distribution, whose results are implementation-defined.
     std::vector<EditOperation> operations_vector(edit_path.edit_operations.begin(), edit_path.edit_operations.end());
+    std::sort(operations_vector.begin(), operations_vector.end());
     std::mt19937 generator(seed);
-    std::ranges::shuffle(operations_vector, generator);
-    // store missing operations in corresponding vectors (using the order of operations_vector)
-    std::vector<EditOperation> missing_edge_deletions;;
-    std::vector<EditOperation> missing_edge_insertions;
-    std::vector<EditOperation> missing_node_deletions;
-    std::vector<EditOperation> missing_node_insertions;
-    std::vector<EditOperation> missing_edge_relabels;
-    std::vector<EditOperation> missing_node_relabels;
+    ged_detail::Shuffle(operations_vector, generator);
+
     edit_path.remaining_operations.clear();
     edit_path.remaining_edge_deletions.clear();
     edit_path.remaining_edge_insertions.clear();
@@ -248,171 +256,77 @@ inline void GEDEvaluation<T>::get_edit_path(EditPath<T>& edit_path, int seed, bo
     edit_path.remaining_edge_relabels.clear();
     edit_path.remaining_node_relabels.clear();
 
-    for (auto x : operations_vector) {
-        if (x.operationObject == OperationObject::NODE) {
-            if (x.type == EditType::DELETE) {
-                edit_path.remaining_node_deletions.insert(x);
-                missing_node_deletions.push_back(x);
-            } else if (x.type == EditType::INSERT) {
-                edit_path.remaining_node_insertions.insert(x);
-                missing_node_insertions.push_back(x);
-            } else if (x.type == EditType::RELABEL) {
-                edit_path.remaining_node_relabels.insert(x);
-                missing_node_relabels.push_back(x);
-            }
-        } else if (x.operationObject == OperationObject::EDGE) {
-            if (x.type == EditType::DELETE) {
-                edit_path.remaining_edge_deletions.insert(x);
-                missing_edge_deletions.push_back(x);
-            } else if (x.type == EditType::INSERT) {
-                edit_path.remaining_edge_insertions.insert(x);
-                missing_edge_insertions.push_back(x);
-            } else if (x.type == EditType::RELABEL) {
-                edit_path.remaining_edge_relabels.insert(x);
-                missing_edge_relabels.push_back(x);
-            }
+    // operations not yet placed, per kind, in the shuffled order
+    enum Kind { EdgeDeletion, EdgeInsertion, NodeDeletion, NodeInsertion, EdgeRelabel, NodeRelabel, KindCount };
+    std::array<std::vector<EditOperation>, KindCount> missing;
+    for (const auto& x : operations_vector) {
+        const bool node = x.operationObject == OperationObject::NODE;
+        switch (x.type) {
+            case EditType::DELETE:
+                (node ? edit_path.remaining_node_deletions : edit_path.remaining_edge_deletions).insert(x);
+                missing[node ? NodeDeletion : EdgeDeletion].push_back(x);
+                break;
+            case EditType::INSERT:
+                (node ? edit_path.remaining_node_insertions : edit_path.remaining_edge_insertions).insert(x);
+                missing[node ? NodeInsertion : EdgeInsertion].push_back(x);
+                break;
+            case EditType::RELABEL:
+                (node ? edit_path.remaining_node_relabels : edit_path.remaining_edge_relabels).insert(x);
+                missing[node ? NodeRelabel : EdgeRelabel].push_back(x);
+                break;
         }
     }
 
-
-
-    // TODO apply strategies one by one to sort operations_vector
-    unsigned long fixed_operations = 0;
+    // Build the order in a vector (C4-16: no std::next on a list). A deterministic strategy appends all
+    // operations of its kind and fixes everything placed so far; a Random* strategy inserts its operations
+    // at random positions after the fixed part. Relabels count as fixed like every other deterministic kind,
+    // and RandomRelabel* is bounded by the fixed part too.
+    std::vector<EditOperation> order;
+    order.reserve(operations_vector.size());
+    size_t fixed_operations = 0;
+    auto append_fixed = [&](const Kind kind) {
+        order.insert(order.end(), missing[kind].begin(), missing[kind].end());
+        missing[kind].clear();
+        fixed_operations = order.size();
+    };
+    auto insert_random = [&](const Kind kind) {
+        for (const auto& op : missing[kind]) {
+            const size_t position = ged_detail::UniformIndex(generator, fixed_operations, order.size());
+            order.insert(order.begin() + static_cast<std::ptrdiff_t>(position), op);
+        }
+        missing[kind].clear();
+    };
     for (const auto& strategy : strategies) {
         switch (strategy) {
             case EditPathStrategy::Random:
-                for (const auto& op : operations_vector) {
-                    edit_path.remaining_operations.push_back(op);
+                order = operations_vector;
+                for (auto& m : missing) {
+                    m.clear();
                 }
-                missing_edge_deletions.clear();
-                missing_edge_insertions.clear();
-                missing_node_deletions.clear();
-                missing_node_insertions.clear();
-                missing_edge_relabels.clear();
-                missing_node_relabels.clear();
                 break;
-            case EditPathStrategy::DeleteEdges: {
-                // next add all edge deletions to remaining operations that are not yet added
-                for (const auto& op : missing_edge_deletions) {
-                    ++fixed_operations;
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_edge_deletions.clear();
-                break;
-            }
-            case EditPathStrategy::InsertEdges: {
-                // next add all edge insertions to remaining operations that are not yet added
-                for (const auto& op : missing_edge_insertions) {
-                    ++fixed_operations;
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_edge_insertions.clear();
-                break;
-            }
-            case EditPathStrategy::DeleteNodes: {
-                // next add all node deletions to remaining operations that are not yet added
-                for (const auto& op : missing_node_deletions) {
-                    ++fixed_operations;
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_node_deletions.clear();
-                break;
-            }
-            case EditPathStrategy::InsertNodes: {
-                // next add all node insertions to remaining operations that are not yet added
-                for (const auto& op : missing_node_insertions) {
-                    ++fixed_operations;
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_node_insertions.clear();
-                break;
-            }
-            case EditPathStrategy::RelabelEdges: {
-                // next add all edge relabelings to remaining operations that are not yet added
-                for (const auto& op : missing_edge_relabels) {
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_edge_relabels.clear();
-                break;
-            }
-            case EditPathStrategy::RelabelNodes: {
-                // next add all node relabelings to remaining operations that are not yet added
-                for (const auto& op : missing_node_relabels) {
-                        edit_path.remaining_operations.push_back(op);
-                }
-                missing_node_relabels.clear();
-                break;
-            }
-            case EditPathStrategy::RandomDeleteEdges: {
-                // next add all edge deletions to remaining operations that are not yet added in random order
-                for (const auto& op : missing_edge_deletions) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(fixed_operations, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_edge_deletions.clear();
-                break;
-            }
-            case EditPathStrategy::RandomInsertEdges: {
-                // next add all edge insertions to remaining operations that are not yet added in random order
-                for (const auto& op : missing_edge_insertions) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(fixed_operations, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_edge_insertions.clear();
-            }
-            case EditPathStrategy::RandomDeleteNodes: {
-                // next add all node deletions to remaining operations that are not yet added in random order
-                for (const auto& op : missing_node_deletions) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(fixed_operations, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_node_deletions.clear();
-                break;
-            }
-            case EditPathStrategy::RandomInsertNodes: {
-                // next add all node insertions to remaining operations that are not yet added in random order
-                for (const auto& op : missing_node_insertions) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(fixed_operations, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_node_insertions.clear();
-                break;
-            }
-            case EditPathStrategy::RandomRelabelEdges: {
-                // next add all edge relabelings to remaining operations that are not yet added in random order
-                for (const auto& op : missing_edge_relabels) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(0, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_edge_relabels.clear();
-                break;
-            }
-            case EditPathStrategy::RandomRelabelNodes: {
-                // next add all node relabelings to remaining operations that are not yet added in random order
-                for (const auto& op : missing_node_relabels) {
-                    auto random_insert_pos = std::uniform_int_distribution<size_t>(0, edit_path.remaining_operations.size())(generator);
-                    edit_path.remaining_operations.insert(std::next(edit_path.remaining_operations.begin(), random_insert_pos), op);
-                }
-                missing_node_relabels.clear();
-                break;
-            }
-            case EditPathStrategy::DeleteIsolatedNodes: {
+            case EditPathStrategy::DeleteEdges: append_fixed(EdgeDeletion); break;
+            case EditPathStrategy::InsertEdges: append_fixed(EdgeInsertion); break;
+            case EditPathStrategy::DeleteNodes: append_fixed(NodeDeletion); break;
+            case EditPathStrategy::InsertNodes: append_fixed(NodeInsertion); break;
+            case EditPathStrategy::RelabelEdges: append_fixed(EdgeRelabel); break;
+            case EditPathStrategy::RelabelNodes: append_fixed(NodeRelabel); break;
+            case EditPathStrategy::RandomDeleteEdges: insert_random(EdgeDeletion); break;
+            case EditPathStrategy::RandomInsertEdges: insert_random(EdgeInsertion); break;
+            case EditPathStrategy::RandomDeleteNodes: insert_random(NodeDeletion); break;
+            case EditPathStrategy::RandomInsertNodes: insert_random(NodeInsertion); break;
+            case EditPathStrategy::RandomRelabelEdges: insert_random(EdgeRelabel); break;
+            case EditPathStrategy::RandomRelabelNodes: insert_random(NodeRelabel); break;
+            case EditPathStrategy::DeleteIsolatedNodes:
                 // turn on a flag to delete only isolated nodes
                 delete_isolated_nodes = true;
-            }
+                break;
         }
     }
-    // Check if all operations are added
-    if (!missing_edge_deletions.empty() || !missing_edge_insertions.empty() || !missing_node_deletions.empty() || !missing_node_insertions.empty() || !missing_edge_relabels.empty() || !missing_node_relabels.empty()) {
-        std::cerr << "Error: Not all edit operations have been added to edit_path.remaining_operations." << std::endl;
+    // a normalised strategy list places every operation exactly once
+    if (order.size() != operations_vector.size()) {
+        throw std::logic_error("get_edit_path: the strategies did not place every edit operation exactly once");
     }
-    // Sizes of edit_path.remaining_operations and edit_path.edit_operations and operations_vector should be the same
-    if (edit_path.remaining_operations.size() != edit_path.edit_operations.size() || edit_path.remaining_operations.size() != operations_vector.size()) {
-        std::cerr << "Error: Sizes of edit_path.remaining_operations, edit_path.edit_operations and operations_vector do not match." << std::endl;
-    }
-
-
-
+    edit_path.remaining_operations.assign(order.begin(), order.end());
 
     // Go through the edit operations and apply them one by one. Every iteration pops the front explicitly,
     // so the loop always terminates (it used to spin when an operation was not removed by Update).
@@ -516,8 +430,7 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
                 .node = source_i,
             };
             if (edit_path.remaining_node_deletions.contains(isolated_node_deletion)) {
-                // swap to the front of the remaining operations
-                edit_path.remaining_operations.remove(isolated_node_deletion);
+                // move it to the front; its old position is skipped once it is applied (no O(L) list::remove)
                 edit_path.remaining_operations.push_front(isolated_node_deletion);
             }
         }
@@ -529,8 +442,7 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
                 .node = source_j,
             };
             if (edit_path.remaining_node_deletions.contains(isolated_node_deletion)) {
-                // swap to the front of the remaining operations
-                edit_path.remaining_operations.remove(isolated_node_deletion);
+                // move it to the front (see above)
                 edit_path.remaining_operations.push_front(isolated_node_deletion);
                 return;
             }

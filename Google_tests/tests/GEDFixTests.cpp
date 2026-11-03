@@ -305,3 +305,174 @@ TEST(GEDEditPath, ConnectivityIsOnlyComputedWhenAsked) {
     ev.get_edit_path(path_connected, 42, true);
     EXPECT_EQ(path_connected.edit_path_graphs.size(), 4u);
 }
+
+// ---------------------------------------------------------------- P-42: strategy validation
+
+TEST(GEDStrategies, NormalisationTable) {
+    using S = EditPathStrategy;
+    struct Case {
+        std::vector<S> input;
+        bool valid;
+        std::vector<S> expected;
+    };
+    const std::vector<Case> cases = {
+        {{}, true, {S::Random}},
+        {{S::Random, S::Random}, true, {S::Random}},
+        {{S::Random, S::DeleteIsolatedNodes}, true, {S::Random, S::DeleteIsolatedNodes}},
+        // used to be rejected: the size check ran before the duplicates were removed
+        {{S::Random, S::DeleteIsolatedNodes, S::DeleteIsolatedNodes}, true, {S::Random, S::DeleteIsolatedNodes}},
+        // used to be accepted (the size-2 check could never fire), DeleteEdges was then ignored
+        {{S::Random, S::DeleteEdges}, false, {}},
+        {{S::DeleteEdges, S::RandomDeleteEdges}, false, {}},
+        {{S::RandomRelabelNodes, S::RelabelNodes}, false, {}},
+        // used to append RandomInsertEdges a second time
+        {{S::RandomInsertEdges, S::DeleteNodes}, true,
+         {S::RandomInsertEdges, S::DeleteNodes, S::RandomDeleteEdges, S::RandomInsertNodes, S::RandomRelabelEdges,
+          S::RandomRelabelNodes}},
+        {{S::DeleteIsolatedNodes}, true,
+         {S::DeleteIsolatedNodes, S::RandomDeleteEdges, S::RandomInsertEdges, S::RandomDeleteNodes,
+          S::RandomInsertNodes, S::RandomRelabelEdges, S::RandomRelabelNodes}},
+        {{S::DeleteEdges, S::DeleteEdges, S::InsertNodes}, true,
+         {S::DeleteEdges, S::InsertNodes, S::RandomInsertEdges, S::RandomDeleteNodes, S::RandomRelabelEdges,
+          S::RandomRelabelNodes}},
+    };
+    for (const auto& c : cases) {
+        auto s = c.input;
+        const std::string name = ::testing::PrintToString(EditPathStrategiesToString(c.input));
+        EXPECT_EQ(GetValidStrategy(s), c.valid) << name;
+        if (c.valid) {
+            EXPECT_EQ(s, c.expected) << name;
+        } else {
+            EXPECT_EQ(s, c.input) << name; // unchanged on failure
+        }
+    }
+}
+
+TEST(GEDStrategies, GetEditPathRejectsInvalidLists) {
+    GraphStruct g1("A", (INDEX) 2);
+    GraphStruct g2("B", (INDEX) 2);
+    g2.AddEdge(0, 1);
+    GEDEvaluation<GraphStruct> ev;
+    ev.graphs = {&g1, &g2};
+    ev.node_mapping = {Nodes{0, 1}, Nodes{0, 1}};
+    EditPath<GraphStruct> path;
+    EXPECT_THROW(ev.get_edit_path(path, 1, false, {EditPathStrategy::Random, EditPathStrategy::DeleteEdges}),
+                 std::invalid_argument);
+    // a raw {DeleteNodes} list is completed (it used to produce a path with node deletions only)
+    EXPECT_NO_THROW(ev.get_edit_path(path, 1, false, {EditPathStrategy::DeleteNodes}));
+    EXPECT_EQ(CheckEditPath(path, 1, g2), "");
+}
+
+TEST(GEDStrategies, ShortNames) {
+    using S = EditPathStrategy;
+    EXPECT_EQ(EditPathStrategiesToStringShort({}), ""); // used to call back() on an empty string
+    EXPECT_EQ(EditPathStrategiesToStringShort({S::RandomDeleteEdges}), "rd-E");
+    EXPECT_EQ(EditPathStrategiesToStringShort({S::DeleteEdges, S::RandomInsertNodes, S::DeleteIsolatedNodes}),
+              "d-E_ri-N_d-IsoN");
+    EXPECT_EQ(EditPathStrategiesToStringShort({S::Random}), "Rnd");
+}
+
+// ---------------------------------------------------------------- P-41 / K9: ordering
+
+namespace {
+template<typename Check>
+void ForRandomPaths(const std::vector<EditPathStrategy>& strategies, int iterations, Check check) {
+    for (int it = 0; it < iterations; ++it) {
+        std::mt19937 r(1000 + it);
+        const int n1 = 1 + r() % 6, n2 = 1 + r() % 6;
+        UDataGraph g1 = RandomDataGraph(n1, r, 0.5, 3, 2, false, LabelMode::Labeled);
+        UDataGraph g2 = RandomDataGraph(n2, r, 0.5, 3, 2, false, LabelMode::Labeled);
+        GEDEvaluation<UDataGraph> ev;
+        ev.graphs = {&g1, &g2};
+        ev.node_mapping = RandomNodeMap(n1, n2, r);
+        EditPath<UDataGraph> path;
+        ev.get_edit_path(path, it, false, strategies);
+        check(path);
+    }
+}
+
+bool Is(const EditOperation& op, OperationObject object, EditType type) {
+    return op.operationObject == object && op.type == type;
+}
+} // namespace
+
+TEST(GEDEditPathOrder, MissingBreakAfterRandomInsertEdges) {
+    // RandomInsertEdges fell through into RandomDeleteNodes, scattering node deletions before InsertNodes
+    using S = EditPathStrategy;
+    ForRandomPaths({S::RandomInsertEdges, S::InsertNodes, S::DeleteNodes}, 200, [](const EditPath<UDataGraph>& p) {
+        const auto& seq = p.sequence_of_operations;
+        size_t last_insert = 0, first_delete = seq.size();
+        bool any_insert = false;
+        for (size_t i = 0; i < seq.size(); ++i) {
+            if (Is(seq[i], OperationObject::NODE, EditType::INSERT)) { last_insert = i; any_insert = true; }
+            if (Is(seq[i], OperationObject::NODE, EditType::DELETE) && first_delete == seq.size()) first_delete = i;
+        }
+        if (any_insert) {
+            EXPECT_LT(last_insert, first_delete);
+        }
+    });
+}
+
+TEST(GEDEditPathOrder, RelabelsAreFixedOperations) {
+    // fixed_operations ignored RelabelEdges/RelabelNodes, so Random* operations landed inside the relabel
+    // block, and RandomRelabel* used the lower bound 0
+    using S = EditPathStrategy;
+    ForRandomPaths({S::RelabelNodes, S::RelabelEdges, S::RandomDeleteEdges}, 200, [](const EditPath<UDataGraph>& p) {
+        const auto& seq = p.sequence_of_operations;
+        size_t relabels = 0;
+        for (const auto& op : seq) relabels += op.type == EditType::RELABEL;
+        for (size_t i = 0; i < relabels; ++i) {
+            EXPECT_EQ(seq[i].type, EditType::RELABEL) << "position " << i;
+        }
+        // node relabels first, then edge relabels
+        for (size_t i = 1; i < relabels; ++i) {
+            EXPECT_FALSE(seq[i - 1].operationObject == OperationObject::EDGE &&
+                         seq[i].operationObject == OperationObject::NODE);
+        }
+    });
+}
+
+TEST(GEDEditPathOrder, SameSeedSamePath) {
+    std::vector<std::vector<EditOperation>> first, second;
+    ForRandomPaths({EditPathStrategy::Random}, 50,
+                   [&](const EditPath<UDataGraph>& p) { first.push_back(p.sequence_of_operations); });
+    ForRandomPaths({EditPathStrategy::Random}, 50,
+                   [&](const EditPath<UDataGraph>& p) { second.push_back(p.sequence_of_operations); });
+    EXPECT_EQ(first, second);
+}
+
+TEST(GEDEditPathOrder, GoldenOrderForSeed42) {
+    // P-27/K9: the order depends only on the seed (sorted before a portable shuffle), not on the hash or on
+    // the standard library. If this changes, generated edit-path datasets change: bump their version.
+    GraphStruct g1("A", (INDEX) 4, Labels{0, 1, 2, 0});
+    g1.AddEdge(0, 1);
+    g1.AddEdge(1, 2);
+    g1.AddEdge(2, 3);
+    GraphStruct g2("B", (INDEX) 3, Labels{1, 1, 2});
+    g2.AddEdge(0, 2);
+    g2.AddEdge(1, 2);
+    GEDEvaluation<GraphStruct> ev;
+    ev.graphs = {&g1, &g2};
+    ev.node_mapping = {Nodes{0, DUMMY, 1, 2}, Nodes{0, 2, 3}};
+    EditPath<GraphStruct> path;
+    ev.get_edit_path(path, 42);
+    std::ostringstream os;
+    for (const auto& op : path.sequence_of_operations) os << op;
+    EXPECT_EQ(os.str(), "NODE 3 RELABEL\n"
+                        "EDGE 0--2 INSERT\n"
+                        "EDGE 0--1 DELETE\n"
+                        "EDGE 1--2 DELETE\n"
+                        "NODE 1 DELETE\n"
+                        "NODE 2 RELABEL\n"
+                        "NODE 0 RELABEL\n");
+    EXPECT_EQ(CheckEditPath(path, path.edit_operations.size(), g2), "");
+}
+
+// ---------------------------------------------------------------- P-27: hash
+
+TEST(GEDHash, EdgesThatUsedToCollide) {
+    // (a<<3)^(b<<4): (2,0) and (0,1) both gave 16
+    const EditOperation a{.operationObject = OperationObject::EDGE, .type = EditType::DELETE, .edge = {2, 0}};
+    const EditOperation b{.operationObject = OperationObject::EDGE, .type = EditType::DELETE, .edge = {0, 1}};
+    EXPECT_NE(EditOperationHash()(a), EditOperationHash()(b));
+}
