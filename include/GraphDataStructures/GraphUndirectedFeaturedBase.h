@@ -415,7 +415,8 @@ inline bool UDataGraph::RemoveEdge(const std::pair<NodeId, NodeId> &edge) {
 }
 
 inline void UDataGraph::RelabelEdge(const NodeId source, const NodeId destination, const std::vector<double> &edgeData) {
-    this->_edge_data[source][destination] = edgeData;
+    // undirected: the edge data is stored for both orientations
+    add_edge_data(EDGE{source, destination}, edgeData);
     GraphStruct::RelabelEdge(source, destination, edgeData);
 }
 
