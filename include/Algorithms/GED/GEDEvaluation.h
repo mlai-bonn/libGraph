@@ -490,8 +490,10 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
     edit_path.Update(std::move(new_graph), operation, current_operation);
 
     if (remove_isolated_nodes) {
+        // new_graph was moved into the path: read the stored copy (K1, no use-after-move)
+        const T& updated_graph = edit_path.edit_path_graphs.back();
         // check if node1 is isolated
-        if (new_graph.degree(current_i) == 0) {
+        if (updated_graph.degree(current_i) == 0) {
             EditOperation isolated_node_deletion = {
                 .operationObject = OperationObject::NODE,
                 .type = EditType::DELETE,
@@ -504,7 +506,7 @@ inline void GEDEvaluation<T>::remove_edge(EditPath<T> &edit_path, const EditOper
             }
         }
         // check if node2 is isolated
-        if (new_graph.degree(current_j) == 0) {
+        if (updated_graph.degree(current_j) == 0) {
             EditOperation isolated_node_deletion = {
                 .operationObject = OperationObject::NODE,
                 .type = EditType::DELETE,
