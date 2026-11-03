@@ -406,12 +406,13 @@ struct GraphStruct{
                     return;
                 }
             }
-            dstId = this->_graph->neighbor(srcId, neighborIdx);
+            dstId = this->_graph->_graph[srcId][neighborIdx];
         };
 
-        // true if position (srcId, neighborIdx) is not an edge to report
+        // true if position (srcId, neighborIdx) is not an edge to report (reads the rows directly)
         [[nodiscard]] bool skip() const {
-            return neighborIdx >= _graph->degree(srcId) || (!directed && _graph->neighbor(srcId, neighborIdx) > srcId);
+            const Nodes& row = _graph->_graph[srcId];
+            return neighborIdx >= row.size() || (!directed && row[neighborIdx] > srcId);
         }
 
         std::pair<NodeId, NodeId> operator*() const {
@@ -911,8 +912,8 @@ inline Label GraphStruct::GetLabelByIndex(const INDEX index) const {
 /// \param nodeId
 /// \return
 inline INDEX GraphStruct::degree(NodeId nodeId) const {
-    return this->get_neighbors(nodeId).size();
-    //return this->_degrees[srcId];
+    // the row size (number of stored neighbors; out-degree for directed graphs)
+    return this->_graph[nodeId].size();
 }
 
 /// Get the number of _graph nodes

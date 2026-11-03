@@ -79,8 +79,8 @@ bool GraphFunctions::ReachableNodes(T &graph, const NodeId root, std::vector<IND
     while (!nodes.empty()){
         NodeId currentNode = nodes.back();
         nodes.pop_back();
-        for (NodeId i = 0; i < graph.degree(currentNode); ++i) {
-            NodeId neighbor = graph.neighbor(currentNode, i);
+        // iterate the row directly (two virtual calls per neighbor before, B-M7)
+        for (const NodeId neighbor : graph.get_neighbors(currentNode)) {
             if (reachability[neighbor] != Id){
                 reachability[neighbor] = Id;
                 nodes.push_front(neighbor);
@@ -202,8 +202,7 @@ inline void GraphFunctions::BFSDistances(const T &graph, INDEX root, std::vector
     while (!nodes.empty()){
         NodeId currentNode = nodes.back();
         nodes.pop_back();
-        for (NodeId i = 0; i < graph.degree(currentNode); ++i) {
-            NodeId neighbor = graph.neighbor(currentNode, i);
+        for (const NodeId neighbor : graph.get_neighbors(currentNode)) {
             if (!visitedNodes[neighbor]){
                 visitedNodes[neighbor] = true;
                 distances[neighbor] = distances[currentNode] + 1;
