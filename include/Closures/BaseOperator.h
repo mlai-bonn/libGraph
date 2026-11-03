@@ -48,7 +48,7 @@ struct ClosureParametersData {
     int maximum_pre_closure_depth = 0;
     bool detailed_analysis = false;
     bool analyze_pre_closure_depth = false;
-    std::map<int, std::vector<NodeId>> pre_closure_depth;
+    std::map<int, std::vector<NodeId>> pre_closure_depth{};
 
     std::set<NodeId> closed_set = std::set<NodeId>();
     std::set<NodeId> added_elements = std::set<NodeId>();

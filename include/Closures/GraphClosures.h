@@ -54,13 +54,13 @@ struct GraphClosureParameters : ClosureParameters {
     EGraphClosureType closureType = EGraphClosureType::EXACT_GEODESIC;
 
     // Used only for approximation methods
-    std::string path_to_substructures;
-    std::vector<GraphStruct*> sub_structures;
+    std::string path_to_substructures{};
+    std::vector<GraphStruct*> sub_structures{};
     double relative_threshold = 0;
     INDEX absolute_threshold = 1;
     EGraphClosureType closure_on_substructures = EGraphClosureType::EXACT_GEODESIC;
 
-    std::vector<NodeId> frequency;
+    std::vector<NodeId> frequency{};
 };
 
 /**
@@ -102,7 +102,7 @@ private:
      * @param bfsElements
      * @param generatedElements
      */
-    void bfs_backward(GraphClosureParameters &closureParameters,bool use_only_preclosure, std::deque<NodeId> &bfsQueue, std::deque<NodeId>& bfsElements, std::unordered_set<NodeId>& generatedElements);
+    void bfs_backward(GraphClosureParameters &closureParameters,bool use_only_preclosure, std::deque<NodeId> &bfsQueue, std::deque<NodeId>& bfsElements);
 
     void set_break_condition(bool &break_condition, std::deque<NodeId> &newElements, GraphClosureParameters &closureParameters);
 
@@ -245,7 +245,6 @@ inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closure
     _graph_bfs_list.resize(_graph.nodes(), 0);
 
 
-    std::unordered_set<NodeId> generatedElements;
     std::deque<NodeId> bfsQueue;
 
     // set closed set to input set (added_elements is computed in finalize_outputs)
@@ -272,17 +271,6 @@ inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closure
     while (!break_condition) {
         NodeId bfsStart = bfs_root_elements.front();
 
-//Set detailed closure analysis
-//            if (closureParameters.detailed_analysis) {
-//                if (closureParameters.pre_closure_depth.find(closureParameters.maximum_pre_closure_depth) ==
-//                    closureParameters.pre_closure_depth.end()) {
-//                    // insert preclosure depth and empty vector to the map pre_closure_depth
-//                    auto insert_pair = std::pair<int, std::vector<int>>(closureParameters.maximum_pre_closure_depth,
-//                                                                        std::vector<int>());
-//                    //closureParameters.pre_closure_depth.insert(insert_pair);
-//                }
-//                closureParameters.pre_closure_depth[closureParameters.maximum_pre_closure_depth].emplace_back(bfsStart);
-//            }
         if (bfsStart == last_pre_closure_element) {
             new_pre_closure_step = true;
         }
@@ -293,19 +281,9 @@ inline void GraphClosure::exact_geodesic_closure(GraphClosureParameters& closure
         }
 
         bfs_root_elements.pop_front();
-//                if (_graph.graphType == graphType::OUTERPLANAR) {
-//                    auto const it = generatedElements.find(bfsStart);
-//                    if (it == generatedElements.end()) {
-//                        bfs_forward(_graph, closureParameters.closed_set, bfsStart, bfsQueue);
-//                        bfs_backward(_graph, closureParameters.closed_set, closureParameters, bfsQueue, bfs_root_elements,
-//                                     generatedElements);
-//                        ++iterations;
-//                    }
-//                } else {
         bfs_forward(closureParameters, bfsStart, bfsQueue);
-        bfs_backward(closureParameters, use_only_pre_closure, bfsQueue, bfs_root_elements, generatedElements);
+        bfs_backward(closureParameters, use_only_pre_closure, bfsQueue, bfs_root_elements);
         ++_iterations;
-//}
         // if the _graph is a tree and the theta is infinite one bfs is enough to find the closure
         if (_graph.GetType() == GraphType::TREE && closureParameters.theta == std::numeric_limits<int>::max()) {
             break;
@@ -328,8 +306,7 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
     _graph_predecessors[bfs_start].clear();
     bfsQueue.clear();
     bfsQueue.push_back(bfs_start);
-    int visitedSize = 1;
-    int clean_paths = 0;
+    INDEX visitedSize = 1;
     int lastDistance = std::numeric_limits<int>::max();
     while (!bfsQueue.empty()) {
         NodeId currentNodeId = bfsQueue.back();
@@ -342,7 +319,7 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
         if (currentDistance + 1 > closureParameters.theta){
             break;
         }
-        for (int i = 0; i < _graph.degree(currentNodeId); ++i) {
+        for (INDEX i = 0; i < _graph.degree(currentNodeId); ++i) {
             NodeId neighborId = _graph.neighbor(currentNodeId, i);
             //Neighbor is unvisited by bfs
             if (_graph_bfs_list[neighborId] != _bfs_id) {
@@ -369,22 +346,14 @@ inline void GraphClosure::bfs_forward(GraphClosureParameters& closureParameters,
 }
 
 inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters, bool use_only_pre_closure,
-                                       std::deque<NodeId> &bfsQueue, std::deque<NodeId>& bfsElements, std::unordered_set<NodeId>& generatedElements) {
+                                       std::deque<NodeId> &bfsQueue, std::deque<NodeId>& bfsElements) {
     //Backward search
     next_containment_id();
     bfsQueue.clear();
-//        if (_graph.graphType == GraphType::OUTERPLANAR){
-//            for (NodeId elem: closureParameters.input_set) {
-//                _graph_containment_list[elem] = _Id;
-//                bfsQueue.push_back(elem);
-//            }
-//        }
-//        else {
     for (NodeId elem: closureParameters.closed_set) {
         _graph_containment_list[elem] = _containment_id;
         bfsQueue.push_back(elem);
     }
-//        }
 
     while (!bfsQueue.empty()){
         NodeId NextElementId = bfsQueue.back();
@@ -414,11 +383,6 @@ inline void GraphClosure::bfs_backward(GraphClosureParameters &closureParameters
                 // Add the newly found elements to the bfs start nodes if not only the preclosure is computed
                 if (!use_only_pre_closure){
                     bfsElements.push_back(NeighborNodeId);
-                }
-            }
-            else{
-                if (_graph.GetType() == GraphType::TREE){
-                    generatedElements.insert(NeighborNodeId);
                 }
             }
         }
@@ -464,7 +428,7 @@ inline void GraphClosure::outerplanar_closure(GraphClosureParameters &closurePar
             }
         }
 
-        for (int i = 0; i < graph->Components.size(); ++i) {
+        for (size_t i = 0; i < graph->Components.size(); ++i) {
             OuterplanarComponent &component = graph->Components[i];
             GraphClosureParameters componentGraphClosureParameters;
             if (componentInput[i].size() > 1) {
@@ -506,12 +470,9 @@ inline void GraphClosure::set_break_condition(bool &break_condition, std::deque<
     }
 }
 
-inline void GraphClosure::get_generators(OuterplanarComponent& outerplanarComponent, std::set<NodeId> &input_set,
+inline void GraphClosure::get_generators([[maybe_unused]] OuterplanarComponent& outerplanarComponent, std::set<NodeId> &input_set,
                                   std::set<NodeId> &generator_set) {
-    // TODO get the three defining generators for each face
-    generator_set.clear();
-    std::vector<GraphStruct> faces;
-    std::vector<std::vector<NodeId>> nodeToFaces;
+    // TODO get the three defining generators for each face; for now every input element is a generator
     generator_set = input_set;
 }
 

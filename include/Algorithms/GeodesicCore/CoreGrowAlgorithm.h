@@ -35,13 +35,13 @@ struct CoreGrowAlgorithmParameters {
     int grow_steps = 15;
     double core_percentage = 0.9;
     int seed = 0;
-    GraphClosureParameters closureParameters;
+    GraphClosureParameters closureParameters{};
     bool print = false;
     bool save = true;
 
     // Output parameters
-    FileEvaluation core_evaluation;
-    FileEvaluation detailed_evaluation;
+    FileEvaluation core_evaluation{};
+    FileEvaluation detailed_evaluation{};
     std::vector<NodeId> core_nodes = std::vector<NodeId>();
     double runtime = 0.0;
 };
@@ -171,15 +171,15 @@ inline void CoreGrowAlgorithm::Run(CoreGrowAlgorithmParameters& parameters){
     if (parameters.print)
     {
         std::cout << "Core nodes: " << std::endl;
-        for (int i = 0; i < core_nodes.size(); ++i)
+        for (NodeId i = 0; i < core_nodes.size(); ++i)
         {
             std::cout << i << ": " << core_nodes[i] << std::endl;
         }
     }
     // iterate over core_nodes and add to output parameters if the node is in core node percentage of the runs
-    for (int i = 0; i < core_nodes.size(); ++i)
+    for (NodeId i = 0; i < core_nodes.size(); ++i)
     {
-        if (core_nodes[i] >= int(parameters.core_percentage * parameters.num_runs + 0.99))
+        if ((long long) core_nodes[i] >= (long long) (parameters.core_percentage * parameters.num_runs + 0.99))
         {
             parameters.core_nodes.emplace_back(i);
         }

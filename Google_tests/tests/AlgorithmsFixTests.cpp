@@ -706,3 +706,48 @@ TEST(P33Mitchell, EmptyAndDisconnectedGraphs) {
     EXPECT_EQ(sub.edges(), 5u + 3u) << "K4 minus one edge is maximal outerplanar; the triangle is kept";
     EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(sub));
 }
+
+// ---------------------------------------------------------------------------------------------------------
+// P-35: every entry point accepts a graph without nodes
+// ---------------------------------------------------------------------------------------------------------
+
+TEST(P35Guards, EveryEntryPointAcceptsAnEmptyGraph) {
+    GraphStruct empty;
+    std::vector<bool> visited;
+    std::vector<INDEX> distances;
+    std::vector<std::vector<NodeId>> components;
+    std::vector<GraphStruct> graphs;
+    GraphStruct tree;
+    GraphExtended extended;
+    EXPECT_NO_THROW(GraphAlgorithms::GetBiconnectedComponents(empty, components));
+    EXPECT_TRUE(components.empty());
+    EXPECT_NO_THROW(GraphAlgorithms::GetBiconnectedComponents(empty, graphs));
+    EXPECT_NO_THROW(GraphAlgorithms::GetBiconnectedComponents(extended, components));
+    EXPECT_EQ(GraphAlgorithms::GetConnectedComponents(empty, components, visited), 0u);
+    EXPECT_EQ(GraphAlgorithms::GetConnectedComponents(extended, components), 0u);
+    EXPECT_TRUE(GraphAlgorithms::IsOuterPlanar(empty));
+    std::vector<NodePair> missing;
+    EXPECT_TRUE(GraphAlgorithms::IsMaximalOuterplanarSubgraph(empty, empty, missing));
+    EXPECT_EQ(BFSSpanningTree(empty, tree, static_cast<NodeId>(-1), visited, distances), 0);
+    EXPECT_EQ(BFSSpanningTree(extended, tree, static_cast<NodeId>(-1)), 0);
+    EXPECT_EQ(DFSSpanningTree(empty, tree, static_cast<NodeId>(-1), visited, distances), 0);
+    EXPECT_EQ(DFSSpanningTree(extended, tree, static_cast<NodeId>(-1)), 0);
+    BFSSpanningTrees(extended, graphs, 2, 0);
+    EXPECT_EQ(graphs.size(), 2u);
+    OuterplanarGraphStatistics stats(empty);
+    EXPECT_EQ(stats.ComponentNumber.size(), 1u);
+    OuterplanarGraphData data(empty);
+    EXPECT_TRUE(data.Components.empty());
+
+    GraphClosure closure(empty);
+    GraphClosureParameters params;
+    EXPECT_NO_THROW(closure.closure(params));
+    EXPECT_TRUE(params.closed_set.empty());
+    params.input_set = {0};
+    EXPECT_THROW(closure.closure(params), std::out_of_range);
+
+    CoreAlgorithmParameters random_params;
+    EXPECT_NO_THROW(CoreRandomAlgorithm(empty).Run(random_params));
+    CoreGrowAlgorithmParameters grow_params;
+    EXPECT_NO_THROW(CoreGrowAlgorithm(empty).Run(grow_params));
+}

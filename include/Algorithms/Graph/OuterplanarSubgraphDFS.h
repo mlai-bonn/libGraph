@@ -148,7 +148,7 @@ private:
 inline OuterplanarSubgraphDFS::OuterplanarSubgraphDFS(const GraphStruct & graph) : OuterplanarSubgraph(graph) {
     INDEX maxDegree = 0;
     graphNodes = std::vector<NodeStruct>(graph.nodes(), NodeStruct());
-    for (int i = 0; i < graph.nodes(); ++i) {
+    for (NodeId i = 0; i < graph.nodes(); ++i) {
         graphNodes[i] = NodeStruct(i);
         maxDegree = std::max(maxDegree, graph.degree(i));
     }
@@ -236,13 +236,12 @@ inline void OuterplanarSubgraphDFS::get_next_node(GraphStruct& subgraph, std::mt
 
 inline void OuterplanarSubgraphDFS::GetCotreeEdges(NodeStruct& currentNode, std::mt19937_64& gen) {
     //Traverse all neighbors of get_node
-    //auto node = this->_graph->GetNI(currentNode.node_id);
     INDEX degree = this->_graph.degree(currentNode.node_id);
     this->neighborsToVisit.clear();
     INDEX randIdx;
     NodeId neighbor;
     NodeStruct* neighborNode;
-    for (int i = 0; i < degree; ++i) {
+    for (INDEX i = 0; i < degree; ++i) {
         randIdx = std::uniform_int_distribution<INDEX>(i, degree - 1)(gen);
         neighbor = this->_graph.neighbor(currentNode.node_id, neighborIds[randIdx]);
         swaps.emplace_back(randIdx);
@@ -306,21 +305,10 @@ inline void OuterplanarSubgraphDFS::GetValidEdges(NodeStruct& currentNode, std::
 
 inline void OuterplanarSubgraphDFS::AddEdges(const std::vector<DirectedEdgeStruct>& edges, Side side) {
     if (!edges.empty()) {
-//        if (side == Side::LEFT){
-//            left = true;
-//        }
-//        else{
-//            right = true;
-//        }
 
         for (auto &edge: edges) {
-            NodeStruct& src = this->graphNodes[edge.src];
             NodeStruct& dst = this->graphNodes[edge.dst];
             //Update low
-//            if (dst < *src.last_spanned_root){
-//                left = true;
-//                right = true;
-//            }
             int i = (int) this->reachableNodes.size() - 2;
             NodeStruct *currentNode = &this->graphNodes[this->reachableNodes.back()];
             if (side == Side::LEFT) {
@@ -352,7 +340,7 @@ inline void OuterplanarSubgraphDFS::AddEdges(const std::vector<DirectedEdgeStruc
 
 
 inline void OuterplanarSubgraphDFS::reset() {
-    for (int i = 0; i < this->_graph.nodes(); ++i) {
+    for (NodeId i = 0; i < this->_graph.nodes(); ++i) {
         this->graphNodes[i].reset();
     }
     dfs_stack.clear();

@@ -80,7 +80,7 @@ inline LayeringPartition::LayeringPartition(const GraphStruct &graph, NodeId roo
 
 
     // create the sphere graphs
-    for (int level = 0; level < spheres.size(); ++level) {
+    for (INDEX level = 0; level < spheres.size(); ++level) {
         // create the sphere _graph
         sphereGraphs.emplace_back(GraphStruct("Sphere Graph", spheres[level].size()));
         for (NodeId i = 0; i < spheres[level].size(); ++i) {
@@ -106,7 +106,7 @@ inline LayeringPartition::LayeringPartition(const GraphStruct &graph, NodeId roo
         std::vector<INDEX> levelEdgeStamp;
         // bfs on the sphere
         std::vector<bool> visited(sphereGraph.nodes(), false);
-        for (int startNode = 0; startNode < sphereGraph.nodes(); ++startNode) {
+        for (NodeId startNode = 0; startNode < sphereGraph.nodes(); ++startNode) {
             if (!visited[startNode]) {
                 visited[startNode] = true;
                 // define a queue for the current backward bfs search
@@ -187,7 +187,7 @@ inline LayeringTree::LayeringTree(GraphStruct &graph, int seed, NodeId root_node
     std::mt19937_64 generator(seed);
     tree = GraphStruct("Layering Tree", graph.nodes());
     // iterate over the layering partitions
-    for (int i = 1; i < layeringPartition.partitions.size(); ++i) {
+    for (INDEX i = 1; i < layeringPartition.partitions.size(); ++i) {
         // iterate over the clusters of the current layering partition
         for (auto &cluster: layeringPartition.partitions[i].clusters) {
             if (cluster.empty()) {

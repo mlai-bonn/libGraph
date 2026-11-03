@@ -180,40 +180,18 @@ inline void GraphAlgorithms::CheckingOuterpanarity(const GraphStruct &graph, con
                            int &notMaximalSubgraphs, std::vector<int> &nonOuterplanarSeeds,
                            std::vector<int> &nonMaximalSeeds, std::vector<double> &algorithmMissingEdges,
                            std::vector<double> &maximalEdges, int seed) {
-//GraphFunctions::print(_subgraph);
     bool outerplanar = IsOuterPlanar(outerplanarSubgraph);
     std::vector<NodePair> missingEdges;
     bool maximalOuterplanar = IsMaximalOuterplanarSubgraph(graph, outerplanarSubgraph, missingEdges);
-    std::string answer;
-    std::string maximalAnswer;
-    if (outerplanar) {
-        answer = "Yes";
-    } else {
+    if (!outerplanar) {
         ++notOuterplanarSubgraphs;
         nonOuterplanarSeeds.emplace_back(seed);
-        answer = "No";
     }
-    if (maximalOuterplanar) {
-        maximalAnswer = "Yes";
-
-    } else {
+    if (!maximalOuterplanar) {
         ++notMaximalSubgraphs;
         nonMaximalSeeds.emplace_back(seed);
-        maximalAnswer = "No";
     }
     algorithmMissingEdges.emplace_back(missingEdges.size());
-//    if (printLevel == PrintLevel::ALL) {
-//        std::cout << "Outerplanar: " << answer << ", maximal: " << maximalAnswer << std::endl;
-//
-//        if (!maximalOuterplanar) {
-//            std::cout << "Missing Edges ";
-//            for (auto const &edge: missingEdges) {
-//                std::cout << "(" << edge.first() << ", " << edge.second() << ")";
-//            }
-//            std::cout << std::endl;
-//        }
-//        std::cout << "//////////////////////////////////////" << std::endl;
-//    }
     maximalEdges.emplace_back(outerplanarSubgraph.edges() + missingEdges.size());
 }
 
@@ -448,8 +426,8 @@ inline void GraphAlgorithms::GetBiconnectedComponents(const GraphStruct& graph, 
     std::vector<NodeId> visitedId = std::vector<NodeId>(graph.nodes(), -1);
     int discovery_time = 0;
 
-    for (int i = 0; i < graph.nodes(); i++) {
-        if (disc[i] == -1) {
+    for (NodeId i = 0; i < graph.nodes(); i++) {
+        if (disc[i] == static_cast<NodeId>(-1)) {
             GraphAlgorithms::BCCUtil(graph, components, i, disc, low, edges, parents, visitedId, discovery_time);
         }
         if (!edges.empty()) {
@@ -458,11 +436,11 @@ inline void GraphAlgorithms::GetBiconnectedComponents(const GraphStruct& graph, 
             // If stack is not empty, pop all edges from stack
             while (!edges.empty()) {
                 j = 1;
-                if (visitedId[edges.back().first] != discovery_time) {
+                if (visitedId[edges.back().first] != static_cast<NodeId>(discovery_time)) {
                     components.back().emplace_back(edges.back().first);
                     visitedId[edges.back().first] = discovery_time;
                 }
-                if (visitedId[edges.back().second] != discovery_time) {
+                if (visitedId[edges.back().second] != static_cast<NodeId>(discovery_time)) {
                     components.back().emplace_back(edges.back().second);
                     visitedId[edges.back().second] = discovery_time;
                 }
@@ -538,7 +516,7 @@ inline INDEX GraphAlgorithms::GetConnectedComponents(GraphExtended &graph, std::
         while (!queue.empty() || number_nodes_visited < graph.nodes()) {
             if (queue.empty()) {
                 if (connected_components.size() == 1) {
-                    for (int i = 0; i < graph.nodes(); ++i) {
+                    for (NodeId i = 0; i < graph.nodes(); ++i) {
                         if (graph._visited[i] != graph._visited_id) {
                             unvisited_nodes.push_back(i);
                         }
@@ -633,7 +611,7 @@ inline INDEX GraphAlgorithms::GetConnectedComponents(const GraphStruct &graph, s
         while (!queue.empty() || number_nodes_visited < graph.nodes()) {
             if (queue.empty()) {
                 if (connected_components.size() == 1) {
-                    for (int i = 0; i < graph.nodes(); ++i) {
+                    for (NodeId i = 0; i < graph.nodes(); ++i) {
                         if (!visited[i]) {
                             unvisited_nodes.push_back(i);
                         }
@@ -716,8 +694,8 @@ inline void GraphAlgorithms::GetBiconnectedComponents(GraphExtended &graph, std:
     std::vector<NodeId> low = std::vector<NodeId>(graph.nodes(), -1);
     std::vector<std::pair<NodeId, NodeId>> edges;
 
-    for (int i = 0; i < graph.nodes(); i++) {
-        if (graph._distances[i] == -1) {
+    for (NodeId i = 0; i < graph.nodes(); i++) {
+        if (graph._distances[i] == static_cast<NodeId>(-1)) {
             GraphAlgorithms::BCCUtil(graph, components, i, low, edges);
         }
         if (!edges.empty()) {

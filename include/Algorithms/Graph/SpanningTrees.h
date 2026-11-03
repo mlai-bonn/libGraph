@@ -141,7 +141,7 @@ inline int BFSSpanningTree(const GraphStruct& graph, GraphStruct& tree, NodeId r
         while (!queue.empty() || number_nodes_visited < graph.nodes()) {
             if (queue.empty()) {
                 if (components == 1) {
-                    for (int i = 0; i < graph.nodes(); ++i) {
+                    for (NodeId i = 0; i < graph.nodes(); ++i) {
                         if (!visited[i]) {
                             unvisited_nodes.push_back(i);
                         }
@@ -234,7 +234,7 @@ inline int BFSSpanningTree(GraphExtended& graph, GraphStruct& tree, NodeId root_
         while (!queue.empty() || number_nodes_visited < graph.nodes()) {
             if (queue.empty()) {
                 if (components == 1) {
-                    for (int i = 0; i < graph.nodes(); ++i) {
+                    for (NodeId i = 0; i < graph.nodes(); ++i) {
                         if (graph._visited[i] != graph._visited_id) {
                             unvisited_nodes.push_back(i);
                         }

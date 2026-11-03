@@ -37,15 +37,15 @@ struct CoreAlgorithmParameters {
     int generator_size = 5;
     int core_iterations = -1;
     int seed = 0;
-    GraphClosureParameters closureParameters;
+    GraphClosureParameters closureParameters{};
     bool print = false;
     bool save = true;
     std::string method = "RandomCore";
 
 
     // Output parameters
-    FileEvaluation core_evaluation;
-    FileEvaluation detailed_evaluation;
+    FileEvaluation core_evaluation{};
+    FileEvaluation detailed_evaluation{};
     std::vector<NodeId> core_nodes = std::vector<NodeId>();
     std::vector<int> intersection_loss = std::vector<int>();
     double runtime = 0.0;
