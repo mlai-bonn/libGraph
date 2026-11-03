@@ -26,9 +26,6 @@ struct DGraphStruct : public GraphStruct {
 
     // Graph manipulation (functions that change the underlying graph data)
     // change behaviour of adding edges because of directedness
-    INDEX AddNodes(INDEX number) override;
-    INDEX AddNodes(INDEX number, const std::vector<Label>& labels) override;
-    INDEX AddNodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData) override;
     // Edges
     bool AddEdge(NodeId source, NodeId destination) override;
     bool AddEdge(const std::pair<NodeId, NodeId>& edge) override;
@@ -63,9 +60,13 @@ struct DGraphStruct : public GraphStruct {
         return true;
     }
 
-    //TODO out and in degree
+    // in/out degree per node (size nodes(), kept in sync by the node hooks)
     std::vector<NodeId> _in_degrees;
     std::vector<NodeId> _out_degrees;
+
+protected:
+    void on_nodes_added(INDEX number, const std::vector<std::vector<double>>& nodeData) override;
+    void on_node_removed(NodeId nodeId) override;
 };
 
 
@@ -266,7 +267,8 @@ inline void DGraphStruct::Load(const std::string &graphPath, bool relabeling, bo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
 
             }
@@ -352,7 +354,8 @@ inline void DGraphStruct::Load(const std::string &graphPath, bool relabeling, bo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
             }
 
@@ -450,23 +453,18 @@ inline void DGraphStruct::Init(const std::string &name, int size, int edges, int
     this->_out_degrees.resize(_nodes);
 }
 
-inline INDEX DGraphStruct::AddNodes(const INDEX number, const std::vector<Label>& labels) {
-    // Emplace back in and out degrees
-    this->_in_degrees.emplace_back(0);
-    this->_out_degrees.emplace_back(0);
-    return GraphStruct::AddNodes(number, labels);
+inline void DGraphStruct::on_nodes_added(INDEX, const std::vector<std::vector<double>>&) {
+    this->_in_degrees.resize(this->nodes(), 0);
+    this->_out_degrees.resize(this->nodes(), 0);
 }
 
-inline INDEX DGraphStruct::AddNodes(const INDEX number, const std::vector<Label> &labels,
-    const std::vector<std::vector<double>> &nodeData) {
-    return GraphStruct::AddNodes(number, labels, nodeData);
-}
-
-inline INDEX DGraphStruct::AddNodes(const INDEX number) {
-    // Emplace back in and out degrees
-    this->_in_degrees.emplace_back(0);
-    this->_out_degrees.emplace_back(0);
-    return GraphStruct::AddNodes(number);
+inline void DGraphStruct::on_node_removed(const NodeId nodeId) {
+    if (nodeId < this->_in_degrees.size()) {
+        this->_in_degrees.erase(this->_in_degrees.begin() + static_cast<std::ptrdiff_t>(nodeId));
+    }
+    if (nodeId < this->_out_degrees.size()) {
+        this->_out_degrees.erase(this->_out_degrees.begin() + static_cast<std::ptrdiff_t>(nodeId));
+    }
 }
 
 inline bool DGraphStruct::AddEdge(const NodeId source, const NodeId destination) {

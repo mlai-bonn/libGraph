@@ -49,12 +49,6 @@ struct DDataGraph : DGraphStruct{
     // Graph Manipulation
     // Graph manipulation (functions that change the underlying graph data)
     // Nodes
-    INDEX AddNodes(INDEX number) override;
-
-    INDEX AddNodes(INDEX number, const std::vector<Label>& labels) override;
-    INDEX AddNodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData) override;
-
-    void RemoveNode(NodeId nodeId) override;
     void RelabelNode(NodeId nodeId, Label newLabel) override;
     void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData) override;
 
@@ -116,6 +110,10 @@ struct DDataGraph : DGraphStruct{
         return true;
     }
 
+protected:
+    void on_nodes_added(INDEX number, const std::vector<std::vector<double>>& nodeData) override;
+    void on_node_removed(NodeId nodeId) override;
+
 private:
     std::unordered_map<std::string, int> _node_data_names;
     std::unordered_map<std::string, int> _edge_data_names;
@@ -132,6 +130,7 @@ private:
 inline DDataGraph::DDataGraph() = default;
 
 inline DDataGraph::DDataGraph(const std::string& name, const INDEX size, const Labels &labels) : DGraphStruct(name, size, labels) {
+    this->_node_data.resize(size);
 }
 
 /// Read directed data _graph from file TODO binary extension
@@ -264,7 +263,8 @@ inline void DDataGraph::Load(const std::string &graphPath, bool relabeling, bool
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
             }
 
@@ -346,16 +346,22 @@ inline void DDataGraph::set_edge_data_names(const std::unordered_map<std::string
     this->_edge_data_size = (int) edgeDataNames.size();
 }
 
-inline INDEX DDataGraph::AddNodes(const INDEX number, const std::vector<Label>& labels,
-    const std::vector<std::vector<double>>& nodeData) {
-    const INDEX result =  DGraphStruct::AddNodes(number, labels, nodeData);
-    // Check whether nodeData size equals the number and add the data
-    if ( nodeData.size() == number) {
-        for (INDEX i = 0; i < number; ++i) {
-            this->_node_data.emplace_back(nodeData.at(i));
-        }
+inline void DDataGraph::on_nodes_added(const INDEX number, const std::vector<std::vector<double>>& nodeData) {
+    DGraphStruct::on_nodes_added(number, nodeData);
+    this->_node_data.resize(this->nodes() - number);
+    if (nodeData.empty()) {
+        this->_node_data.resize(this->nodes());
+    } else {
+        this->_node_data.insert(this->_node_data.end(), nodeData.begin(), nodeData.end());
     }
-    return result;
+}
+
+inline void DDataGraph::on_node_removed(const NodeId nodeId) {
+    DGraphStruct::on_node_removed(nodeId);
+    if (nodeId < this->_node_data.size()) {
+        this->_node_data.erase(this->_node_data.begin() + static_cast<std::ptrdiff_t>(nodeId));
+    }
+    libgraph_detail::shift_edge_data_after_node_removal(this->_edge_data, nodeId);
 }
 
 inline void DDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel, const std::vector<double>& nodeData) {
@@ -393,11 +399,6 @@ inline void DDataGraph::RelabelEdge(const std::pair<NodeId, NodeId> &edge, std::
     DDataGraph::RelabelEdge(edge.first, edge.second, newEdgeData);
 }
 
-inline void DDataGraph::RemoveNode(const NodeId nodeId) {
-    DGraphStruct::RemoveNode(nodeId);
-    this->_node_data.erase(this->_node_data.begin() + nodeId);
-}
-
 inline void DDataGraph::RelabelNode(const NodeId nodeId, const Label newLabel) {
     DGraphStruct::RelabelNode(nodeId, newLabel);
 }
@@ -416,13 +417,20 @@ inline double DDataGraph::GetNodeData(NodeId node, const std::string &type) cons
 /// \param index
 /// \return
 inline double DDataGraph::GetNodeData(NodeId node, int index) const {
-    return _node_data[node][index];
+    return _node_data.at(node).at(static_cast<std::size_t>(index));
 }
 
 /// Get the node data for some node in the directed data _graph (all data)
 /// \param node
 /// \return
 inline const std::vector<double> &DDataGraph::GetNodeData(NodeId node) const {
+    if (node >= this->nodes()) {
+        throw std::out_of_range("GetNodeData: node " + std::to_string(node) + " does not exist");
+    }
+    if (_node_data.empty()) {
+        static const std::vector<double> no_data;
+        return no_data;
+    }
     return _node_data[node];
 }
 
@@ -604,12 +612,5 @@ inline void DDataGraph::WriteEdges(std::ofstream& Out,const SaveParams& savePara
     }
 }
 
-inline INDEX DDataGraph::AddNodes(const INDEX number) {
-    return DGraphStruct::AddNodes(number);
-}
-
-inline INDEX DDataGraph::AddNodes(const INDEX number, const std::vector<Label> &labels) {
-    return DGraphStruct::AddNodes(number, labels);
-}
 
 #endif //GRAPH_DIRECTED_FEATURE_BASE_H

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -37,12 +38,9 @@ TEST(Phase0SizedConstructor, LabeledGraphStructKeepsLabels) {
     EXPECT_EQ(g.GetNumLabels(), 3);
 }
 
-TEST(Phase0SizedConstructor, LabelCountMismatchDropsLabels) {
-    // P-10 will turn this into an exception; for now the labels are ignored and the graph is unlabeled
-    GraphStruct g("g", 3, {1, 2});
-    EXPECT_EQ(g.nodes(), 3);
-    EXPECT_TRUE(g.labels().empty());
-    EXPECT_EQ(g.labelType, LABEL_TYPE::UNLABELED);
+TEST(Phase0SizedConstructor, LabelCountMismatchThrows) {
+    // since P-10 a label count that is neither 0 nor the node count is rejected
+    EXPECT_THROW(GraphStruct("g", 3, {1, 2}), std::invalid_argument);
 }
 
 TEST(Phase0SizedConstructor, DerivedTypes) {
@@ -105,10 +103,10 @@ TEST(Phase0LabelInvariant, AddLabeledNodeToUnlabeledGraph) {
     EXPECT_EQ(g.label(6), 0);
 }
 
-TEST(Phase0LabelInvariant, AddNodesWithMismatchedLabelsIgnoresThem) {
+TEST(Phase0LabelInvariant, AddNodesWithMismatchedLabelsThrowsAndKeepsGraph) {
     GraphStruct g("g", (INDEX) 2);
-    g.AddNodes(2, {1});
-    EXPECT_EQ(g.nodes(), 4);
+    EXPECT_THROW(g.AddNodes(2, {1}), std::invalid_argument); // since P-10
+    EXPECT_EQ(g.nodes(), 2);
     EXPECT_TRUE(g.labels().empty());
 }
 

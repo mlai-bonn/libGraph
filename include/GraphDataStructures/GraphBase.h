@@ -13,6 +13,12 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <cstddef>
+#include <functional>
+#include <limits>
+#include <sstream>
+#include <stdexcept>
+#include <string>
 #include "typedefs.h"
 #include "GraphFunctions.h"
 #include "LoadSave.h"
@@ -107,6 +113,17 @@ struct GraphStruct{
 
     // Graph manipulation (functions that change the underlying graph data)
     // Nodes
+    // All node mutators go through the base implementation. Derived graph types keep their per-node
+    // tables (node data, in/out degrees, ...) in sync through the protected hooks on_nodes_added and
+    // on_node_removed instead of overriding these functions.
+    // Invariant: every per-node table is either empty or has exactly nodes() entries.
+    /**
+     * Adds nodes; the return value is the id of the last added node.
+     * labels must be empty (an unlabeled graph stays unlabeled, a labeled one gives the new nodes label 0)
+     * or have `number` entries (an unlabeled graph becomes labeled, the existing nodes get label 0).
+     * nodeData must be empty or have `number` entries. Otherwise std::invalid_argument is thrown and the
+     * graph is left unchanged.
+     */
     virtual INDEX AddNode();
     virtual INDEX AddNode(Label label);
     virtual INDEX AddNode(Label label, const std::vector<double>& nodeData);
@@ -114,8 +131,18 @@ struct GraphStruct{
     virtual INDEX AddNodes(INDEX number, const std::vector<Label>& labels);
     virtual INDEX AddNodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData);
 
-    virtual void RemoveNode(NodeId nodeId);
-    virtual void RemoveNodes(const std::vector<NodeId>& nodeIds);
+    /**
+     * Removes an isolated node; the ids of all nodes above it shift down by one.
+     * @return false (and the graph is unchanged) if the node still has incident edges
+     * @throws std::out_of_range if nodeId >= nodes()
+     */
+    virtual bool RemoveNode(NodeId nodeId);
+    /**
+     * Removes several isolated nodes, given by their ids before the removal (duplicates are ignored).
+     * @return true if all of them were removed; nodes with incident edges are kept
+     * @throws std::out_of_range if an id is >= nodes() (then nothing is removed)
+     */
+    virtual bool RemoveNodes(const std::vector<NodeId>& nodeIds);
 
     virtual void RelabelNode(NodeId nodeId, Label newLabel);
     virtual void RelabelNode(NodeId nodeId, Label newLabel, const std::vector<double>& nodeData);
@@ -139,6 +166,7 @@ struct GraphStruct{
      * Resets the labels of the whole graph to the given labels
      * @param labels new labels for the graph
      */
+    /// @throws std::invalid_argument if the number of labels is neither 0 (unlabeled) nor nodes()
     void SetLabels(const Labels *labels) ;
 
     /**
@@ -581,6 +609,20 @@ protected:
 
 
     void set_graph(const std::vector<Nodes>& nodes);
+
+    /**
+     * Hook for derived graph types: `number` nodes were appended (ids nodes()-number ... nodes()-1).
+     * nodeData is empty or has `number` entries (validated before the base class changed anything).
+     */
+    virtual void on_nodes_added(INDEX number, const std::vector<std::vector<double>>& nodeData) {}
+    /**
+     * Hook for derived graph types: the isolated node nodeId was removed and the ids above it were
+     * shifted down by one. Only called when the removal succeeded.
+     */
+    virtual void on_node_removed(NodeId nodeId) {}
+
+    /// The single implementation behind all AddNode(s) overloads.
+    INDEX add_nodes(INDEX number, const std::vector<Label>& labels, const std::vector<std::vector<double>>& nodeData);
 
 
 public :
@@ -1225,15 +1267,12 @@ inline void GraphStruct::write_graph_nodes(const std::string & graphPath, const 
 /// Add labels to a _graph
 /// \param labels
 inline void GraphStruct::SetLabels(const Labels* labels) {
-    // return an error if the number of nodes does not coincide with the labels
-    if (labels->size() == this->nodes()){
-        this->_labels = *labels;
-        update_node_label_information();
+    if (labels == nullptr || (!labels->empty() && labels->size() != this->nodes())) {
+        throw std::invalid_argument("SetLabels: got " + std::to_string(labels == nullptr ? 0 : labels->size()) +
+                                    " labels for a graph with " + std::to_string(this->nodes()) + " nodes");
     }
-    else{
-        //TODO throw exception
-        std::cerr << "Error: The number of labels does not coincide with the number of nodes." << std::endl;
-    }
+    this->_labels = *labels;
+    update_node_label_information();
 }
 
 inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, bool withLabels, const std::string &labelPath, const std::string& format, const std::string& search_name) {
@@ -1389,7 +1428,8 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
 
             }
@@ -1484,7 +1524,8 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
             }
         } else if (format == "dimacs") {
@@ -1575,7 +1616,8 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
             }
         }else if (format == "aids") {
@@ -1666,7 +1708,8 @@ inline void GraphStruct::Load(const std::string &graphPath, bool relabeling, boo
                 if (this->_labels.size() == this->_graph.size()) {
                     update_node_label_information();
                 } else {
-                    //TODO throw exception
+                    throw std::runtime_error("Load: label file " + labelPath + " has " + std::to_string(this->_labels.size()) +
+                                             " labels for " + std::to_string(this->nodes()) + " nodes");
                 }
             }
         }
@@ -1970,106 +2013,107 @@ inline  GraphType GraphStruct::GetType() const {
     return this->graphType;
 }
 
-inline INDEX GraphStruct::AddNodes(const INDEX number) {
-    // Emplace back the graph adjacency list
-    for(INDEX i = 0; i < number; i++) {
-        this->_graph.emplace_back();
-        this->_degrees.emplace_back(0);
-        ++this->_nodes;
-        // keep the invariant: _labels is empty (unlabeled) or has one entry per node
-        if (!this->_labels.empty()) {
-            this->_labels.emplace_back(0); // default label 0
+inline INDEX GraphStruct::add_nodes(const INDEX number, const std::vector<Label>& labels,
+                                    const std::vector<std::vector<double>>& nodeData) {
+    // validate first, so that a failing call leaves the graph unchanged
+    if (!labels.empty() && labels.size() != number) {
+        throw std::invalid_argument("AddNodes: got " + std::to_string(labels.size()) + " labels for " +
+                                    std::to_string(number) + " new nodes");
+    }
+    if (!nodeData.empty() && nodeData.size() != number) {
+        throw std::invalid_argument("AddNodes: got " + std::to_string(nodeData.size()) + " node data entries for " +
+                                    std::to_string(number) + " new nodes");
+    }
+    if (number == 0) {
+        return static_cast<INDEX>(this->_graph.size()) - 1;
+    }
+    const INDEX old_nodes = this->nodes();
+    this->_graph.resize(old_nodes + number);
+    this->_degrees.resize(old_nodes + number, 0);
+    this->_nodes = old_nodes + number;
+    // keep the invariant: _labels is empty (unlabeled) or has one entry per node
+    if (!labels.empty()) {
+        if (this->_labels.empty()) {
+            // an unlabeled graph becomes labeled: the existing nodes get the default label 0
+            this->_labels.assign(old_nodes, 0);
         }
+        this->_labels.insert(this->_labels.end(), labels.begin(), labels.end());
+    } else if (!this->_labels.empty()) {
+        this->_labels.resize(this->nodes(), 0); // default label 0
     }
     // if nodes are added the _graph is not connected anymore
-    if (number > 0) {
-        this->_is_connected = false;
-    }
+    this->_is_connected = false;
+    this->on_nodes_added(number, nodeData);
     this->update_graph_struct();
     return static_cast<INDEX>(this->_graph.size()) - 1;
 }
 
+inline INDEX GraphStruct::AddNodes(const INDEX number) {
+    return add_nodes(number, {}, {});
+}
+
 inline INDEX GraphStruct::AddNodes(const INDEX number, const std::vector<Label>& labels) {
-    // If the label vector does not match the number of nodes the labels are ignored
-    if (labels.size() != number || number == 0) {
-        return GraphStruct::AddNodes(number);
-    }
-    const INDEX old_nodes = this->nodes();
-    for (INDEX i = 0; i < number; ++i) {
-        this->_graph.emplace_back();
-        this->_degrees.emplace_back(0);
-        ++this->_nodes;
-    }
-    this->_is_connected = false;
-    // an unlabeled graph becomes labeled: the existing nodes get the default label 0
-    if (this->_labels.empty()) {
-        this->_labels.assign(old_nodes, 0);
-    }
-    this->_labels.insert(this->_labels.end(), labels.begin(), labels.end());
-    // node data is only used in the child class GraphLabeledBase
-    this->update_graph_struct();
-    return static_cast<INDEX>(this->_graph.size()) - 1;
+    return add_nodes(number, labels, {});
 }
 
 inline INDEX GraphStruct::AddNodes(const INDEX number, const std::vector<Label>& labels,
     const std::vector<std::vector<double>>& nodeData) {
-    return GraphStruct::AddNodes(number, labels);
+    return add_nodes(number, labels, nodeData);
 }
 
 inline INDEX GraphStruct::AddNode() {
-    return GraphStruct::AddNodes(1);
+    return add_nodes(1, {}, {});
 }
 
 inline INDEX GraphStruct::AddNode(const Label label) {
-    return GraphStruct::AddNodes(1, std::vector<Label>{label});
+    return add_nodes(1, std::vector<Label>{label}, {});
 }
 
 inline INDEX GraphStruct::AddNode(const Label label, const std::vector<double>& nodeData) {
-    return GraphStruct::AddNodes(1, std::vector<Label>{label});
+    return add_nodes(1, std::vector<Label>{label}, std::vector<std::vector<double>>{nodeData});
 }
 
-inline void GraphStruct::RemoveNode(const NodeId nodeId) {
-    // Raise error if node does not have degree 0
-    if (this->_degrees[nodeId] != 0) {
-        std::cerr << "Error: Node " << nodeId << " has degree " << this->_degrees[nodeId] << " and cannot be removed!" << std::endl;
-        return;
+inline bool GraphStruct::RemoveNode(const NodeId nodeId) {
+    if (nodeId >= this->nodes()) {
+        throw std::out_of_range("RemoveNode: node " + std::to_string(nodeId) + " does not exist (graph has " +
+                                std::to_string(this->nodes()) + " nodes)");
+    }
+    // only isolated nodes can be removed
+    if (this->_degrees[nodeId] != 0 || !this->_graph[nodeId].empty()) {
+        return false;
     }
     --this->_nodes;
-    // Iterate over all nodes and remove nodeId and decrease Id by 1 if Id is greater than nodeId
-    INDEX node_counter = 0;
+    // shift the ids above nodeId down by one (the node is isolated, so no list contains nodeId itself)
     for (auto& nodes : this->_graph) {
-        bool found = false;
-        for (INDEX j = 0; j < nodes.size(); ++j) {
-            if (nodes[j] == nodeId) {
-                found = true;
-            }
-            else {
-                if (nodes[j] > nodeId) {
-                    --nodes[j];
-                }
-                if (found) {
-                    nodes[j-1] = nodes[j];
-                }
+        for (auto& neighbor : nodes) {
+            if (neighbor > nodeId) {
+                --neighbor;
             }
         }
-        if (found) {
-            nodes.pop_back();
-            --this->_degrees[node_counter];
-        }
-        ++node_counter;
     }
-    this->_graph.erase(this->_graph.begin() + nodeId);
-    this->_degrees.erase(this->_degrees.begin() + nodeId);
+    this->_graph.erase(this->_graph.begin() + static_cast<std::ptrdiff_t>(nodeId));
+    this->_degrees.erase(this->_degrees.begin() + static_cast<std::ptrdiff_t>(nodeId));
     if (!this->_labels.empty()) {
-        this->_labels.erase(this->_labels.begin() + nodeId);
+        this->_labels.erase(this->_labels.begin() + static_cast<std::ptrdiff_t>(nodeId));
     }
+    this->on_node_removed(nodeId);
     this->update_graph_struct();
+    return true;
 }
 
-inline void GraphStruct::RemoveNodes(const std::vector<NodeId> &nodeIds) {
-    for (const auto nodeId : nodeIds) {
-        this->RemoveNode(nodeId);
+inline bool GraphStruct::RemoveNodes(const std::vector<NodeId> &nodeIds) {
+    std::vector<NodeId> ids = nodeIds;
+    // remove in descending order, so that the remaining ids are not shifted by earlier removals
+    std::sort(ids.begin(), ids.end(), std::greater<>());
+    ids.erase(std::unique(ids.begin(), ids.end()), ids.end());
+    if (!ids.empty() && ids.front() >= this->nodes()) {
+        throw std::out_of_range("RemoveNodes: node " + std::to_string(ids.front()) + " does not exist");
     }
+    bool all_removed = true;
+    for (const auto nodeId : ids) {
+        all_removed = this->RemoveNode(nodeId) && all_removed;
+    }
+    return all_removed;
 }
 
 inline void GraphStruct::RelabelNode(const NodeId nodeId, const Label newLabel) {
@@ -2135,5 +2179,24 @@ inline void GraphStruct::Reset(const INDEX size) {
 
 
 
+
+namespace libgraph_detail {
+// shifts every key above nodeId down by one after node nodeId was removed (the node is isolated, so it has no data)
+inline void shift_edge_data_after_node_removal(std::unordered_map<INDEX, std::unordered_map<INDEX, std::vector<double>>>& edge_data,
+                                               const NodeId nodeId) {
+    edge_data.erase(nodeId);
+    std::unordered_map<INDEX, std::unordered_map<INDEX, std::vector<double>>> new_edge_data;
+    new_edge_data.reserve(edge_data.size());
+    for (auto& [source, targets] : edge_data) {
+        std::unordered_map<INDEX, std::vector<double>> new_targets;
+        new_targets.reserve(targets.size());
+        for (auto& [target, data] : targets) {
+            new_targets.emplace(target > nodeId ? target - 1 : target, std::move(data));
+        }
+        new_edge_data.emplace(source > nodeId ? source - 1 : source, std::move(new_targets));
+    }
+    edge_data = std::move(new_edge_data);
+}
+} // namespace libgraph_detail
 
 #endif //GRAPH_BASE_H
