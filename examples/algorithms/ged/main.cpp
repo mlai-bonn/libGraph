@@ -1,19 +1,16 @@
-// This file shows how to use the libGraph graph library
-#define GUROBI
-#define GEDLIB
+// This file shows how to use the libGraph GED module together with GEDLIB.
+// Build it with examples/algorithms/ged/CMakeLists.txt: it defines GEDLIB (and GUROBI when found) and
+// sets up the GEDLIB include paths and libraries.
 
 #include "SimplePatterns.h"
-#include "Algorithms/GED/GEDEvaluation.h"
-#include "Algorithms/GED/GEDLIBWrapper.h"
-#include "GraphDataStructures/GraphBase.h"
-#include "GraphDataStructures/GraphUndirectedFeaturedBase.h"
+#include "libGraphGED.h"
 #include "src/env/ged_env.hpp"
 
 // main function to run the examples
 
 int main() {
-    const UDataGraph triangle = SimplePatterns::Circle(3);
-    const UDataGraph square = SimplePatterns::Circle(5);
+    const UDataGraph triangle = SimplePatterns::Circle<UDataGraph>(3);
+    const UDataGraph square = SimplePatterns::Circle<UDataGraph>(5);
 
     GraphData<UDataGraph> graph_data;
     graph_data.add(triangle);
@@ -23,7 +20,11 @@ int main() {
     env.set_edit_costs(ged::Options::EditCosts::CONSTANT);
     AddGraphsToGEDEnvironment(env, graph_data);
     env.init();
-    env.set_method(ged::Options::GEDMethod::F2);
+#ifdef GUROBI
+    env.set_method(ged::Options::GEDMethod::F2); // exact
+#else
+    env.set_method(ged::Options::GEDMethod::BIPARTITE); // heuristic, needs no GUROBI
+#endif
     env.init_method();
     constexpr int source_id = 0;
     constexpr int target_id = 1;
@@ -54,7 +55,7 @@ int main() {
     for (const auto& g : edit_path.edit_path_graphs) {
         edit_path_graphs.add(g);
     }
-    edit_path_graphs.graphData.back().SetName(edit_path.target_graph.GetName());
+    edit_path_graphs.graphData.back().SetName(edit_path.target_graph->GetName());
     std::cout << edit_path << std::endl;
     // print all the graphs
     for (const auto& g : edit_path_graphs.graphData) {

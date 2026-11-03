@@ -10,15 +10,15 @@ void unlabeled_graphs() {
 
     // Triangle
     std::string name = "Triangle";
-    auto triangle = GraphStruct(name);
+    auto triangle = GraphStruct(name, (INDEX) 0);
     // Adding nodes
     for (int i = 0; i < 3; ++i) {
-        triangle.add_node();
+        triangle.AddNode();
     }
     // Adding edges
-    triangle.add_edge(0, 1);
-    triangle.add_edge(1, 2);
-    triangle.add_edge(2, 0);
+    triangle.AddEdge(0, 1);
+    triangle.AddEdge(1, 2);
+    triangle.AddEdge(2, 0);
     // Printing the graph
     std::cout << triangle << std::endl;
 }
@@ -27,17 +27,17 @@ void labeled_graphs() {
 
     //Triangle
     std::string name = "Triangle";
-    auto triangle = GraphStruct(name);
+    auto triangle = GraphStruct(name, (INDEX) 0);
     // Adding nodes
     for (int i = 0; i < 3; ++i) {
-        triangle.add_node();
+        triangle.AddNode();
     }
     const Labels labels{1,1,2};
-    triangle.set_labels(&labels);
+    triangle.SetLabels(&labels);
     // Adding edges
-    triangle.add_edge(0, 1);
-    triangle.add_edge(1, 2);
-    triangle.add_edge(2, 0);
+    triangle.AddEdge(0, 1);
+    triangle.AddEdge(1, 2);
+    triangle.AddEdge(2, 0);
     // Printing the graph
     std::cout << triangle << std::endl;
 
