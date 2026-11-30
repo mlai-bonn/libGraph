@@ -14,6 +14,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <iostream>
 #include <limits>
 #include <list>
@@ -30,6 +31,10 @@
 #include "HopsParameters.h"
 #include "RootedPattern.h"
 #include "Evaluation.h"
+#include "HopsPlan.h"
+#include "HopsRootDistribution.h"
+#include "HopsReweighting.h"
+#include "HopsDiagnostics.h"
 #include "../io/FileEvaluation.h"
 
 #ifdef _OPENMP
@@ -91,6 +96,49 @@ namespace hops_detail {
 
     /// How often the RandomRun loop reads the clock (B-M6: it read it after every sample)
     inline constexpr unsigned int clock_check_interval = 16;
+
+    /// Stream tags of SeedStream, so that FastRun (per root image) and RandomRun (per thread) never share a stream
+    inline constexpr std::uint32_t fast_run_stream = 0x46;
+    inline constexpr std::uint32_t random_run_stream = 0x52;
+    /// stream tag of the chunks of the fixed-count i.i.d. scheme (IidRun): chunk j uses (seed, j, iid_run_stream)
+    inline constexpr std::uint32_t iid_run_stream = 0x49;
+
+    /// true if some sorted adjacency row contains an entry twice (multi-edge); the free-neighbour count of
+    /// PickRandomNeighbors then also discounts the duplicates of the drawn neighbours, like the scan it replaces
+    inline bool HasMultiEdges(const GraphStruct& graph) {
+        for (NodeId v = 0; v < graph.nodes(); ++v) {
+            const Nodes& row = graph.get_neighbors(v);
+            if (std::adjacent_find(row.begin(), row.end()) != row.end()) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Seeds gen with the stream of (seed, index, tag), index being the root image (FastRun) or the thread (RandomRun).
+    /// ChoPS-L2: gen.seed(seed + index) gave (seed s + 1, index v) the same stream as (seed s, index v + 1), so runs
+    /// with consecutive seeds reused each other's streams (RandomRun: P - 1 of P threads verbatim) and their estimates
+    /// were correlated. A seed_seq over all words of (seed, index, tag) gives unrelated streams. This changes the numbers
+    /// produced for a given seed; FastRun results still do not depend on the thread count or the schedule.
+    inline void SeedStream(std::mt19937_64& gen, int seed, UInt64 index, std::uint32_t tag) {
+        std::seed_seq sequence{static_cast<std::uint32_t>(seed), static_cast<std::uint32_t>(index),
+                               static_cast<std::uint32_t>(index >> 32), tag};
+        gen.seed(sequence);
+    }
+
+    /// ChoPS-L1: a user spanning tree must be an out-arborescence (one node of in-degree 0, the root, and in-degree 1
+    /// everywhere else): the root is the node of in-degree 0 and the BFS follows the arcs, so a mis-oriented tree gave
+    /// a wrong estimate (or an unreachable node) without any error.
+    inline bool IsOutArborescence(const DGraphStruct& tree) {
+        std::vector<INDEX> in_degree(tree.nodes(), 0);
+        for (NodeId u = 0; u < tree.nodes(); ++u) {
+            for (const NodeId v : tree.get_neighbors(u)) {
+                ++in_degree[v];
+            }
+        }
+        return std::count(in_degree.begin(), in_degree.end(), 0) == 1 &&
+               std::all_of(in_degree.begin(), in_degree.end(), [](const INDEX d) { return d <= 1; });
+    }
 }
 
 
@@ -123,6 +171,9 @@ public:
     void Automorphisms(size_t graphId, RunParameters rParameters = RunParameters());
 
     const GraphData<GraphStruct>& GetGraphs(){return graphs;};
+    /// the spanning tree (plan, directed away from the root) and the root candidates R of the last run
+    const DGraphStruct& GetSpanningTree() const { return spanningTree; }
+    const Nodes& GetRootCandidates() const { return possibleGraphImagesOfPatternRoot; }
 
     struct RunProps;
 
@@ -147,7 +198,9 @@ private:
     bool UnlabeledGraphEditDistance(unsigned int id, unsigned int &currentEditDistance, RunProps &runProps);
     bool LabeledGraphEditDistance(unsigned int id, unsigned int& currentEditDistance, RunProps &runProps);
     /// label: the raw label of the neighbours to pick (core label API), only used in labelled runs
-    bool PickRandomNeighbors(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, const Nodes& currentNodeNeighbors, unsigned int& possibleNeighbors, const Nodes &orderNodes, RunProps& runProps, Label label = 0) const;
+    /// placedBefore: number of pattern vertices mapped before this block (a prefix of the BFS order); the free
+    /// neighbours are counted from their images (prop:cost), not by scanning the row
+    bool PickRandomNeighbors(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, const Nodes& currentNodeNeighbors, unsigned int& possibleNeighbors, const Nodes &orderNodes, RunProps& runProps, INDEX placedBefore, Label label = 0) const;
     bool FindEmbedding(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, unsigned int& numberOfEmbeddedNodes, unsigned int &numberOfEmbeddedEdges, const Nodes &orderNodes, RunProps& runProps, Label label = 0) const;
     bool CheckValidGraphEmbedding(const Nodes& nodes, const RunProps& runProps) const;
     bool CheckValidGraphEmbedding(const Nodes& nodes, unsigned int& embeddedEdges, const RunProps& runProps) const;
@@ -156,6 +209,44 @@ private:
     void EvaluateResult(std::vector<long double>& snapshots, long double sum, long double sum_of_squares);
     void EvaluateResult(int approximatedGED, HOPS_TYPE hopsType = HOPS_TYPE::ESTIMATION);
     void SaveIfRequested(HOPS_TYPE hopsType);
+
+    // ---- ChoPS extensions (plans, root distributions, re-weighting, plan ranking, diagnostics) ----
+    /// builds the root sampler, the re-weighting and the candidate plans of the run (after PatternPreprocessing)
+    void SetupExtensions(LABEL_TYPE labelType);
+    /// the log-space weight of the root block(s) for root image v (the first factor of the sample, in the units of
+    /// preComputedLogValues), used for the DEGREE root distribution so that stars rooted at their centre are exact
+    UInt64 RootBlockLogValue(NodeId v, LABEL_TYPE labelType) const;
+    /// per accepted sample (val: the sample before the factor |R|): tail, re-weighting, plan ranking
+    void OnAccepted(long double val, RunProps& runProps) const;
+    /// adds the per-thread extension statistics to the run totals (inside a critical section)
+    void MergeExtensions(const RunProps& runProps);
+    /// fills the extension fields of hopsEvaluation (diagnostics, re-weighted estimate, plan ranking)
+    void FinishExtensions(long double sum, long double sumOfSquares);
+    /// fixed number of i.i.d. iterations in chunks with their own streams (RunParameters::iid_iterations)
+    void IidRun(RunProps& runProps, unsigned int Id);
+    /// the vertices of the current pattern -> their images in the current sample
+    void CurrentEmbedding(const RunProps& runProps, NodeId* phi) const;
+
+    struct ExtensionTotals {
+        long double plainStratifiedWithin = 0; ///< sum over roots of the within-root variances (unscaled), FastRun
+        UInt64 perStratum = 0;                 ///< iterations per root (FastRun), 0 otherwise
+        long double rbSum = 0, rbSumOfSquares = 0, rbStratifiedWithin = 0;
+        UInt64 rbNonZero = 0;
+        hops_diagnostics::TailTracker tail;
+        hops_reweighting::PlanRanking::Accumulator ranking;
+    };
+    ExtensionTotals extensionTotals;
+    /// any per-sample hook is active (tail tracking, re-weighting or plan ranking)
+    bool extensionsActive = false;
+    /// the root image is drawn from rootSampler and the sample carries 1/(q(v) |R|)
+    bool nonUniformRoot = false;
+    bool currentGraphHasMultiEdges = false;
+    hops_plan::Plan runPlan;
+    hops_root::RootSampler rootSampler;
+    hops_reweighting::Reweighting reweighting;
+    std::vector<hops_plan::Plan> candidatePlans;
+    std::vector<hops_root::RootSampler> candidateRootSamplers;
+    hops_reweighting::PlanRanking planRanking;
 
     // P-12: labelled queries use the core label API with RAW labels (degree(n, label), neighbor(n, i, label),
     // isBigger(graph, graphNode, patternNode)); labels a graph does not have give degree 0.
@@ -222,6 +313,16 @@ public:
         LABEL_TYPE labelType;
         /// single_number == false: keep the distribution of the samples
         bool storeSamples = false;
+
+        // ChoPS extensions (per thread; empty unless an extension is active)
+        /// 1 / (q(v) |R|) for the current root image v (non-uniform root distributions)
+        long double rootFactor = 1;
+        std::vector<NodeId> phi;
+        hops_plan::ImageAdjacency image;
+        long double rbSum = 0, rbSumOfSquares = 0, rbNodeSum = 0, rbNodeSumOfSquares = 0, rbStratifiedWithin = 0;
+        UInt64 rbNonZero = 0;
+        hops_diagnostics::TailTracker tail;
+        hops_reweighting::PlanRanking::Accumulator ranking;
 
         void swapNeighbors(unsigned int idx_a, unsigned int idx_b);
 
@@ -346,6 +447,12 @@ inline LABEL_TYPE Hops::PatternPreprocessing(const DGraphStruct & spanTree, int 
         this->spanningTree = DGraphStruct(spanTree);
         PatternRootNode = getRootNodeByCondition(TREE_GIVEN, randomGenerator);
     }
+    //A plan type other than DEFAULT builds the spanning tree (ChoPS extensions, HopsPlan.h)
+    else if (this->runParameters.plan != PLAN_TYPE::DEFAULT) {
+        this->spanningTree = hops_plan::BuildPlanTree(*this->currentPattern, this->runParameters.plan,
+                                                      this->spanningTreeRootNode, this->runParameters.plan_seed);
+        PatternRootNode = getRootNodeByCondition(TREE_GIVEN, randomGenerator);
+    }
     //Spanning tree is not given
     else {
         //Root node is given
@@ -430,7 +537,18 @@ inline void Hops::ValidateRun(const size_t graphId, const GraphStruct& pattern, 
         }
         return true;
     };
-    if (parameters.runtime.empty()) {
+    if (parameters.iid_iterations > 0) {
+        // ChoPS extensions: fixed-count i.i.d. scheme
+        if (!parameters.runtime.empty()) {
+            throw std::invalid_argument("Hops::Run: iid_iterations and runtime cannot be combined");
+        }
+        if (parameters.iid_chunk_size == 0) {
+            throw std::invalid_argument("Hops::Run: iid_chunk_size must be positive");
+        }
+        if (parameters.hops_type != HOPS_TYPE::ESTIMATION) {
+            throw std::invalid_argument("Hops::Run: iid_iterations is only available for ESTIMATION");
+        }
+    } else if (parameters.runtime.empty()) {
         if (!positive_ascending(parameters.iteration_per_node)) {
             throw std::invalid_argument("Hops::Run: iteration_per_node must be non-empty, positive and strictly ascending (or set runtime)");
         }
@@ -442,6 +560,30 @@ inline void Hops::ValidateRun(const size_t graphId, const GraphStruct& pattern, 
     }
     if (parameters.spanningTreeRootNode != std::numeric_limits<NodeId>::max() && parameters.spanningTreeRootNode >= pattern.nodes()) {
         throw std::invalid_argument("Hops::Run: spanningTreeRootNode is not a pattern node");
+    }
+    if (parameters.spanningTree.nodes() > 0 && !hops_detail::IsOutArborescence(parameters.spanningTree)) {
+        throw std::invalid_argument("Hops::Run: spanningTree must be directed away from its root (one node of in-degree 0, all others in-degree 1)");
+    }
+    // ChoPS extensions
+    if (parameters.root_distribution != ROOT_DISTRIBUTION::UNIFORM) {
+        if (parameters.runtime.empty() && parameters.iid_iterations == 0) {
+            throw std::invalid_argument("Hops::Run: a non-uniform root distribution needs an i.i.d. scheme (runtime or iid_iterations); FastRun stratifies over the roots");
+        }
+        if (!parameters.single_number || parameters.hops_type != HOPS_TYPE::ESTIMATION) {
+            throw std::invalid_argument("Hops::Run: a non-uniform root distribution needs single_number and ESTIMATION");
+        }
+    }
+    if ((parameters.reweighting != REWEIGHTING::NONE || !parameters.candidate_plans.empty()) && parameters.hops_type != HOPS_TYPE::ESTIMATION) {
+        throw std::invalid_argument("Hops::Run: re-weighting and plan ranking are only available for ESTIMATION");
+    }
+    if (parameters.reweighting_group_cap == 0) {
+        throw std::invalid_argument("Hops::Run: reweighting_group_cap must be positive");
+    }
+    for (const DGraphStruct& tree : parameters.candidate_plans) {
+        const std::string error = hops_plan::ValidatePlanTree(pattern, tree);
+        if (!error.empty()) {
+            throw std::invalid_argument("Hops::Run: invalid candidate plan: " + error);
+        }
     }
 }
 
@@ -489,6 +631,7 @@ inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParam
             }
             this->preComputedLogValues[i] = (UInt64) (Value * this->logValueMultiplier);
         }
+        this->currentGraphHasMultiEdges = hops_detail::HasMultiEdges(*this->currentGraph);
 
     }
     this->spanningTreeRootNode = this->runParameters.spanningTreeRootNode;
@@ -504,8 +647,11 @@ inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParam
     //save hops preprocessing runtime
     this->hopsEvaluation.preprocessingTime = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start);
 
-    const size_t steps = this->runParameters.runtime.empty() ? this->runParameters.iteration_per_node.size() : this->runParameters.runtime.size();
+    const size_t steps = this->runParameters.iid_iterations > 0 ? 1 :
+                         this->runParameters.runtime.empty() ? this->runParameters.iteration_per_node.size() : this->runParameters.runtime.size();
     snapShotEstimation.assign(steps, 0);
+    // ChoPS extensions (root sampler, re-weighting, candidate plans); nothing is built with the defaults
+    this->SetupExtensions(labelType);
 
     // C5-12: no graph node can be the image of the pattern root (degree or label): nothing to sample
     if (this->possibleGraphImagesOfPatternRoot.empty()) {
@@ -515,11 +661,19 @@ inline void Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters rParam
 
     //Set the run properties
     RunProps runProps = RunProps(this->currentGraph, this->currentPattern, this->currentGraphMaxDegree, labelType, this->runParameters.run_type, this->runParameters.seed, !this->runParameters.single_number);
+    if (this->extensionsActive) {
+        runProps.phi.assign(this->currentPattern->nodes(), 0);
+        runProps.tail = hops_diagnostics::TailTracker(this->extensionTotals.tail.capacity);
+        runProps.ranking.Resize(this->planRanking.Size());
+    }
 
     //set run id, this will be used to determine the visited nodes by comparing ids
     unsigned int Id = 0;
 
-    if(!this->runParameters.runtime.empty())
+    if (this->runParameters.iid_iterations > 0) {
+        IidRun(runProps, Id);
+    }
+    else if(!this->runParameters.runtime.empty())
     {
         //Run the estimation for random nodes in the _graph
         RandomRun(accumulatedMean, accumulatedStd, nodeMean, nodeStd, OverallIterations, OverallZeroIterations,
@@ -572,11 +726,21 @@ inline void Hops::FastRun(long double accumulatedMean, long double accumulatedSt
     const long double rootImages = (long double) this->possibleGraphImagesOfPatternRoot.size();
     // GED: an exact embedding was found by some thread, the remaining work is skipped (C5-14)
     bool exactMatch = false;
+    // ChoPS-L5: the samples each snapshot really used (fewer than iteration_per_node x |roots| after a GED early stop)
+    std::vector<UInt64> snapShotIterations(steps, 0);
+    // ChoPS-L4: the number of threads that really ran (the requested number was reported)
+    int teamSize = 1;
+    // sum over the roots of the unbiased within-root variances of the (unscaled) samples: the stratified variance
+    long double plainStratifiedWithin = 0;
     ////run the estimation in parallel mode
-#pragma omp parallel default(none) firstprivate(runProps, approximatedGED, nodeMean, nodeStd, Id) shared(histogram, snapShotEstimation, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot, exactMatch, steps, rootImages) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations)
+#pragma omp parallel default(none) firstprivate(runProps, approximatedGED, nodeMean, nodeStd, Id) shared(histogram, snapShotEstimation, snapShotIterations, teamSize, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot, exactMatch, steps, rootImages) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations, plainStratifiedWithin)
     {
         runProps.runAlgorithm = true;
         runProps.estimation_snapshots.assign(steps, 0);
+        runProps.iteration_snapshots.assign(steps, 0);
+        if (hops_detail::thread_num() == 0) {
+            teamSize = hops_detail::num_threads();
+        }
 
 #pragma omp for schedule(dynamic)
         for (auto currentNode : possibleGraphImagesOfPatternRoot) {
@@ -592,8 +756,13 @@ inline void Hops::FastRun(long double accumulatedMean, long double accumulatedSt
             nodeStd = 0;
             //reset iteration to zero for the
             runProps.current_iteration_step = 0;
-            //set the _seed for this node
-            runProps.gen.seed(runProps.seed + currentNode);
+            if (extensionsActive) {
+                runProps.rbNodeSum = 0;
+                runProps.rbNodeSumOfSquares = 0;
+            }
+            //set the _seed for this node (ChoPS-L2: an independent stream per (seed, node), see SeedStream)
+            hops_detail::SeedStream(runProps.gen, runProps.seed, currentNode, hops_detail::fast_run_stream);
+            const UInt64 iterationsBefore = OverallIterations;
             for (int iter = 0; iter < runParameters.iteration_per_node.back(); ++iter) {
                 //get estimation of one embedding
                 InitEstimation(Id, runProps, possibleGraphImagesOfPatternRoot, false);
@@ -636,6 +805,15 @@ inline void Hops::FastRun(long double accumulatedMean, long double accumulatedSt
             }
             accumulatedMean += nodeMean;
             accumulatedStd += nodeStd;
+            const UInt64 rootIterations = OverallIterations - iterationsBefore;
+            plainStratifiedWithin += hops_diagnostics::WithinVariance(nodeMean, nodeStd, rootIterations);
+            if (extensionsActive) {
+                runProps.rbStratifiedWithin += hops_diagnostics::WithinVariance(runProps.rbNodeSum / rootImages,
+                                                                                runProps.rbNodeSumOfSquares / (rootImages * rootImages), rootIterations);
+            }
+            for (size_t i = 0; i < steps; ++i) {
+                runProps.iteration_snapshots[i] += std::min<UInt64>(rootIterations, static_cast<UInt64>(runParameters.iteration_per_node[i]));
+            }
         }
 
         // snapshot i: the mean over the first iteration_per_node[i] samples of every root image (C5-15: only
@@ -648,23 +826,27 @@ inline void Hops::FastRun(long double accumulatedMean, long double accumulatedSt
         {
             for (size_t i = 0; i < steps; ++i) {
                 snapShotEstimation[i] += runProps.estimation_snapshots[i];
+                snapShotIterations[i] += runProps.iteration_snapshots[i];
             }
             for (const auto& [value, count] : runProps.histogram) {
                 histogram[value] += count;
             }
             // C5-13: always merged (it was skipped for the default single_number/snapshot_time, giving -1)
             accumulatedApproximatedGED = std::min(accumulatedApproximatedGED, approximatedGED);
+            MergeExtensions(runProps);
         }
     }
+    this->extensionTotals.plainStratifiedWithin = plainStratifiedWithin;
+    this->extensionTotals.perStratum = static_cast<UInt64>(runParameters.iteration_per_node.back());
 
     //measure hops time
     hopsEvaluation.hopsRuntime = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start);
     hopsEvaluation.hopsIterations = OverallIterations;
     hopsEvaluation.hopsZeroIterations = OverallZeroIterations;
-    hopsEvaluation.snapshotIterations.clear();
-    for (const int iterations : runParameters.iteration_per_node) {
-        hopsEvaluation.snapshotIterations.push_back(static_cast<UInt64>(iterations) * this->possibleGraphImagesOfPatternRoot.size());
-    }
+    // equals iteration_per_node[i] x |roots| unless a GED run stopped early (ChoPS-L5)
+    hopsEvaluation.snapshotIterations = snapShotIterations;
+    hopsEvaluation.threads = teamSize;
+    hopsEvaluation.parameters.thread_num = teamSize;
 
     //evaluate the estimation result of hops
     switch (runParameters.hops_type) {
@@ -700,15 +882,21 @@ inline void Hops::RandomRun(long double accumulatedMean, long double accumulated
     bool exactMatch = false;
     (void) nodeMean;
     (void) nodeStd;
+    // ChoPS-L4: the number of threads that really ran (the requested number was reported)
+    int teamSize = 1;
 
     ////run the estimation in parallel mode
-#pragma omp parallel default(none) firstprivate(runProps, approximatedGED, Id) shared(snapshot_times, histogram, snapShotEstimation, snapShotIterations, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot, exactMatch, steps, ged) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations)
+#pragma omp parallel default(none) firstprivate(runProps, approximatedGED, Id) shared(snapshot_times, histogram, snapShotEstimation, snapShotIterations, teamSize, accumulatedApproximatedGED, possibleGraphImagesOfPatternRoot, exactMatch, steps, ged) reduction(+: accumulatedMean, accumulatedStd, OverallIterations, OverallZeroIterations)
     {
         runProps.runAlgorithm = true;
         runProps.estimation_snapshots.assign(steps, 0);
         runProps.iteration_snapshots.assign(steps, 0);
         runProps.current_iteration_step = 0;
-        runProps.gen.seed(runProps.seed + hops_detail::thread_num());
+        if (hops_detail::thread_num() == 0) {
+            teamSize = hops_detail::num_threads();
+        }
+        // ChoPS-L2: an independent stream per (seed, thread), see SeedStream
+        hops_detail::SeedStream(runProps.gen, runProps.seed, static_cast<UInt64>(hops_detail::thread_num()), hops_detail::random_run_stream);
         unsigned int until_clock_check = 0;
         auto now = Clock::now();
         while (runProps.current_iteration_step < steps) {
@@ -771,6 +959,7 @@ inline void Hops::RandomRun(long double accumulatedMean, long double accumulated
                 histogram[value] += count;
             }
             accumulatedApproximatedGED = std::min(accumulatedApproximatedGED, approximatedGED);
+            MergeExtensions(runProps);
         }
     }
     for (size_t i = 0; i < steps; ++i) {
@@ -782,6 +971,8 @@ inline void Hops::RandomRun(long double accumulatedMean, long double accumulated
     hopsEvaluation.hopsIterations = OverallIterations;
     hopsEvaluation.hopsZeroIterations = OverallZeroIterations;
     hopsEvaluation.snapshotIterations = snapShotIterations;
+    hopsEvaluation.threads = teamSize;
+    hopsEvaluation.parameters.thread_num = teamSize;
 
     //evaluate the estimation result of hops
     switch (runParameters.hops_type) {
@@ -811,6 +1002,7 @@ inline void Hops::EvaluateResult(std::vector<long double>& snapshots, const long
         snapshot *= startEstimation;
     }
     this->hopsEvaluation.ComputeSnapshotErrors();
+    FinishExtensions(sum, sum_of_squares);
 
     //Evaluation Runtime
     this->hopsEvaluation.evaluationRuntime = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start);
@@ -842,8 +1034,11 @@ inline void Hops::EvaluateResult(const std::map<UInt64, UInt64>& histogram, std:
         samples += count;
         sum += estimation * (long double) count;
         sum_of_squares += estimation * estimation * (long double) count;
-        //Look at the different values of estimations
-        this->hopsEvaluation.estimationMap[static_cast<size_t>(std::round(estimation) * startEstimation)] += count;
+        //Look at the different values of estimations (ChoPS-L3: values >= 2^64 are collected under SIZE_MAX; the cast
+        //of such a value to size_t was undefined behaviour)
+        const long double key = std::round(estimation) * startEstimation;
+        const long double max_key = (long double) std::numeric_limits<size_t>::max();
+        this->hopsEvaluation.estimationMap[key >= max_key ? std::numeric_limits<size_t>::max() : static_cast<size_t>(key)] += count;
     }
     this->hopsEvaluation.hopsIterations = samples;
     // C5-18: counted once (it was set from the run and then incremented again here)
@@ -856,6 +1051,7 @@ inline void Hops::EvaluateResult(const std::map<UInt64, UInt64>& histogram, std:
         snapshot *= startEstimation;
     }
     this->hopsEvaluation.ComputeSnapshotErrors();
+    FinishExtensions(sum, sum_of_squares);
     //Evaluation Runtime
     this->hopsEvaluation.evaluationRuntime = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::high_resolution_clock::now() - start);
     //Print and Save the results
@@ -884,7 +1080,12 @@ inline void Hops::InitEstimation(unsigned int& id, Hops::RunProps &runProps, con
         }
     }
     ++id;
-    if (random) {
+    if (random && this->nonUniformRoot) {
+        // ChoPS extensions: root image from q, the sample carries 1/(q(v) |R|) (|R| is applied to the mean)
+        runProps.currentRootNode = this->rootSampler.Draw(runProps.gen);
+        runProps.rootFactor = this->rootSampler.InverseProbability(runProps.currentRootNode) / (long double) PatternRootImages.size();
+    }
+    else if (random) {
         //Determine the initial _graph image of the pattern root node (PatternRootImages is not empty, see Run)
         NodeId rand = std::uniform_int_distribution<NodeId>(0, (NodeId) PatternRootImages.size() - 1)(runProps.gen);
         //Assign Initial Image
@@ -938,7 +1139,7 @@ inline bool Hops::UnlabeledEmbedding(unsigned int id, long double& accumulatedMe
 
         //Check if there is valid neighbor mapping
         if (!Hops::PickRandomNeighbors(id, SourceSize, TargetSize, CurrentGraphImageId, neighbors, possibleNeighbors,
-                                       childrenNodes, runProps)) {
+                                       childrenNodes, runProps, this->rootedPattern.BFSOrderIndex[childrenNodes.front()])) {
             return zero();
         }
 
@@ -950,10 +1151,16 @@ inline bool Hops::UnlabeledEmbedding(unsigned int id, long double& accumulatedMe
         }
     }
     // the moments are accumulated in both modes (C5-15/C5-17: the vector mode had no snapshots and no variance)
-    const long double val = std::exp((long double) estimation / (long double) this->logValueMultiplier);
+    long double val = std::exp((long double) estimation / (long double) this->logValueMultiplier);
+    if (this->nonUniformRoot) {
+        val *= runProps.rootFactor;
+    }
     accumulatedMean += val;
     accumulatedDeviation += val*val;
     runProps.AddSample(estimation);
+    if (this->extensionsActive) {
+        OnAccepted(val, runProps);
+    }
     return true;
 }
 
@@ -1016,6 +1223,7 @@ inline bool Hops::LabeledEmbeddings(unsigned int id, long double& accumulatedMea
             if(!PickRandomNeighbors(id, SourceSize, TargetSize,
                                     GraphImageOfPatternParentNode, neighbors,
                                     PossibleNeighborsSize, currentNodes, runProps,
+                                    this->rootedPattern.BFSOrderIndex[this->rootedPattern.BFSOrder[i].second.front()],
                                     CurrentLabel)){
                 return zero();
             }
@@ -1029,10 +1237,16 @@ inline bool Hops::LabeledEmbeddings(unsigned int id, long double& accumulatedMea
             return zero();
         }
     }
-    const long double val = std::exp((long double) estimation / (long double) this->logValueMultiplier);
+    long double val = std::exp((long double) estimation / (long double) this->logValueMultiplier);
+    if (this->nonUniformRoot) {
+        val *= runProps.rootFactor;
+    }
     accumulatedMean += val;
     accumulatedDeviation += val*val;
     runProps.AddSample(estimation);
+    if (this->extensionsActive) {
+        OnAccepted(val, runProps);
+    }
     return true;
 }
 
@@ -1073,7 +1287,7 @@ inline bool Hops::LabeledGraphEditDistance(unsigned int id, unsigned int &curren
 }
 
 
-inline bool Hops::PickRandomNeighbors(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, const Nodes& currentNodeNeighbors, unsigned int& possibleNeighbors, const  Nodes &orderNodes, RunProps& runProps, Label label) const {
+inline bool Hops::PickRandomNeighbors(unsigned int id, unsigned int sourceSize, unsigned int targetSize, NodeId currentNodeId, const Nodes& currentNodeNeighbors, unsigned int& possibleNeighbors, const  Nodes &orderNodes, RunProps& runProps, INDEX placedBefore, Label label) const {
     possibleNeighbors = 0;
     unsigned int rand_number, Successes = 0;
     NodeId graphImageNode;
@@ -1118,18 +1332,42 @@ inline bool Hops::PickRandomNeighbors(unsigned int id, unsigned int sourceSize, 
             break;
         }
     }
-    //Check if remaining neighbors could have been possible neighbors
-    for (unsigned int i = Successes; i <= maxBound; ++i) {
-        if (runProps.labelType != LABEL_TYPE::UNLABELED) {
-            graphImageNode = this->currentGraph->neighbor(currentNodeId, runProps.randomNeighbors[i],
-                                                          label);
+    // The number of free neighbours (ChoPS prop:cost). The old code scanned the remaining positions of the row
+    // (Theta(degree) per block). Now: if only a few positions remain (at most 4 per vertex placed before the block,
+    // plus 8), they are still scanned; otherwise a = targetSize minus the row entries used before this block, i.e.
+    // the images of the placedBefore vertices mapped before it (labelled: those with the label of the block), each
+    // found by a binary search in the sorted row of the current image: at most k - 1 searches, O(k log Delta).
+    // Both give the same value and use no random numbers, so the samples are unchanged. With multi-edges the scan
+    // also skipped the second copy of a neighbour drawn in this block; so does the count.
+    const unsigned int remaining = maxBound + 1 - Successes;
+    if (remaining <= 4 * placedBefore + 8) {
+        for (unsigned int i = Successes; i <= maxBound; ++i) {
+            if (runProps.labelType != LABEL_TYPE::UNLABELED) {
+                graphImageNode = this->currentGraph->neighbor(currentNodeId, runProps.randomNeighbors[i], label);
+            }
+            else{
+                graphImageNode = currentNodeNeighbors[runProps.randomNeighbors[i]];
+            }
+            if(!runProps.IsNeighborVisited(id, graphImageNode)){
+                ++possibleNeighbors;
+            }
         }
-        else{
-            graphImageNode = this->currentGraph->neighbor(currentNodeId, runProps.randomNeighbors[i]);
+    } else {
+        const bool labelled = runProps.labelType != LABEL_TYPE::UNLABELED;
+        unsigned int used = 0;
+        for (INDEX j = 0; j < placedBefore; ++j) {
+            const NodeId image = runProps.treeGraphMap[j];
+            if (labelled && this->currentGraph->label(image) != label) {
+                continue;
+            }
+            used += static_cast<unsigned int>(hops_plan::RowCount(currentNodeNeighbors, image));
         }
-        if(!runProps.IsNeighborVisited(id, graphImageNode)){
-            ++possibleNeighbors;
+        if (this->currentGraphHasMultiEdges) {
+            for (unsigned int i = 0; i < Successes; ++i) {
+                used += static_cast<unsigned int>(hops_plan::RowCount(currentNodeNeighbors, runProps.treeGraphMap[this->rootedPattern.GetBFSOrderIndexByNodeId(orderNodes[i])])) - 1;
+            }
         }
+        possibleNeighbors = targetSize - used;
     }
     //Swap back vector for random neighbor assignment
     runProps.swapBackNeighbors();
@@ -1279,5 +1517,245 @@ inline void Hops::RunProps::swapBackNeighbors() {
     swapCount = 0;
 }
 
+
+// ------------------------------------------------------------------------------------------------ ChoPS extensions
+
+inline UInt64 Hops::RootBlockLogValue(const NodeId v, const LABEL_TYPE labelType) const {
+    // exactly the increments of the root block(s) in UnlabeledEmbedding / LabeledEmbeddings: a = row entries of v
+    // minus the used ones (only v itself, i.e. a self-loop), in the same UInt64 arithmetic
+    UInt64 value = 0;
+    const INDEX loop = hops_plan::RowCount(this->currentGraph->get_neighbors(v), v);
+    for (const auto& group : this->runPlan.groups) {
+        if (group.parent != this->runPlan.root) {
+            continue;
+        }
+        INDEX a = 0;
+        if (labelType == LABEL_TYPE::UNLABELED) {
+            a = this->currentGraph->degree(v) - loop;
+        } else {
+            a = this->currentGraph->degree(v, group.label) - (this->currentGraph->label(v) == group.label ? loop : 0);
+        }
+        if (a < group.count) {
+            return std::numeric_limits<UInt64>::max(); // not a root image of any embedding
+        }
+        value += this->preComputedLogValues[a] - this->preComputedLogValues[a - group.count];
+    }
+    return value;
+}
+
+inline void Hops::SetupExtensions(const LABEL_TYPE labelType) {
+    const RunParameters& p = this->runParameters;
+    const bool labelled = labelType != LABEL_TYPE::UNLABELED;
+    this->extensionTotals = ExtensionTotals();
+    this->extensionTotals.tail = hops_diagnostics::TailTracker(p.diagnostics ? p.tail_classes : 0);
+    this->extensionsActive = false;
+    this->nonUniformRoot = false;
+    this->rootSampler = hops_root::RootSampler();
+    this->reweighting = hops_reweighting::Reweighting();
+    this->candidatePlans.clear();
+    this->candidateRootSamplers.clear();
+    this->planRanking = hops_reweighting::PlanRanking();
+
+    // the plan of the run: plan type, root and arcs of the spanning tree
+    std::string plan = (p.spanningTree.nodes() > 0 ? std::string("given") : hops_options::ToString(p.plan)) +
+                       " root " + std::to_string(this->rootedPattern.RootNode) + " arcs";
+    for (NodeId u = 0; u < this->spanningTree.nodes(); ++u) {
+        for (const NodeId v : this->spanningTree.get_neighbors(u)) {
+            plan += " " + std::to_string(u) + ">" + std::to_string(v);
+        }
+    }
+    this->hopsEvaluation.plan = plan;
+    this->hopsEvaluation.rootCandidates = this->possibleGraphImagesOfPatternRoot.size();
+
+    const bool needPlan = p.root_distribution != ROOT_DISTRIBUTION::UNIFORM || p.reweighting != REWEIGHTING::NONE || !p.candidate_plans.empty();
+    if (this->possibleGraphImagesOfPatternRoot.empty() || p.hops_type != HOPS_TYPE::ESTIMATION) {
+        return; // FinishEmptyRun / GED: nothing to sample or to re-weight
+    }
+    if (needPlan) {
+        this->runPlan = hops_plan::Plan(*this->currentPattern, this->spanningTree, labelled);
+        std::vector<long double> weights;
+        if (p.root_distribution != ROOT_DISTRIBUTION::UNIFORM) {
+            // q(v) proportional to the sampler's own (log-table) weight of the root block, so that X = Z exactly for a
+            // star rooted at its centre
+            weights.reserve(this->possibleGraphImagesOfPatternRoot.size());
+            for (const NodeId v : this->possibleGraphImagesOfPatternRoot) {
+                const UInt64 log_value = RootBlockLogValue(v, labelType);
+                weights.push_back(log_value == std::numeric_limits<UInt64>::max() ? 0 :
+                                  std::exp((long double) log_value / (long double) this->logValueMultiplier));
+            }
+        }
+        this->rootSampler = hops_root::RootSampler(this->possibleGraphImagesOfPatternRoot, weights, p.root_distribution, this->currentGraph->nodes());
+        this->nonUniformRoot = p.root_distribution != ROOT_DISTRIBUTION::UNIFORM;
+        if (p.reweighting != REWEIGHTING::NONE) {
+            hops_reweighting::AutomorphismGroup group;
+            if (p.reweighting == REWEIGHTING::ORBITS) {
+                group = hops_reweighting::PatternAutomorphisms(*this->currentPattern, labelled, p.reweighting_group_cap);
+            }
+            this->reweighting = hops_reweighting::Reweighting(p.reweighting, {{&this->runPlan, &this->rootSampler, 1}}, group,
+                                                              *this->currentPattern, labelled);
+            this->hopsEvaluation.reweighted = true;
+            UInt64 factorial = 1;
+            for (INDEX i = 2; i <= this->currentPattern->nodes(); ++i) factorial *= i;
+            this->hopsEvaluation.rbGroupOrder = p.reweighting == REWEIGHTING::ORBITS ? group.Order() : factorial;
+            this->hopsEvaluation.rbFullGroup = p.reweighting == REWEIGHTING::ORBITS ? group.full : true;
+        }
+        if (!p.candidate_plans.empty()) {
+            // reserve first: the components keep pointers into these vectors
+            this->candidatePlans.reserve(p.candidate_plans.size());
+            this->candidateRootSamplers.reserve(p.candidate_plans.size());
+            std::vector<hops_reweighting::Component> components;
+            for (const DGraphStruct& tree : p.candidate_plans) {
+                this->candidatePlans.emplace_back(*this->currentPattern, tree, labelled);
+                const hops_plan::Plan& candidate = this->candidatePlans.back();
+                const Nodes roots = hops_plan::RootCandidates(*this->currentGraph, *this->currentPattern, candidate.root, labelType);
+                std::vector<long double> rootWeights;
+                if (p.root_distribution != ROOT_DISTRIBUTION::UNIFORM) {
+                    for (const NodeId v : roots) rootWeights.push_back(candidate.RootBlockWeight(*this->currentGraph, v));
+                }
+                this->candidateRootSamplers.emplace_back(roots, rootWeights, p.root_distribution, this->currentGraph->nodes());
+                components.push_back({&candidate, &this->candidateRootSamplers.back(), 1});
+            }
+            this->planRanking = hops_reweighting::PlanRanking(components);
+            this->extensionTotals.ranking.Resize(components.size());
+        }
+    }
+    this->extensionsActive = (p.diagnostics && p.tail_classes > 0) || p.reweighting != REWEIGHTING::NONE || !p.candidate_plans.empty();
+}
+
+inline void Hops::CurrentEmbedding(const RunProps& runProps, NodeId* phi) const {
+    for (NodeId u = 0; u < this->currentPattern->nodes(); ++u) {
+        phi[u] = runProps.treeGraphMap[this->rootedPattern.BFSOrderIndex[u]];
+    }
+}
+
+inline void Hops::OnAccepted(const long double val, RunProps& runProps) const {
+    // the scaled sample X (what the estimate averages)
+    const long double x = val * (long double) this->possibleGraphImagesOfPatternRoot.size();
+    runProps.tail.Add(x);
+    const REWEIGHTING type = this->reweighting.Type();
+    const bool rank = this->planRanking.Size() > 0;
+    if (type == REWEIGHTING::NONE && !rank) {
+        return;
+    }
+    CurrentEmbedding(runProps, runProps.phi.data());
+    long double value = 0;
+    if (type == REWEIGHTING::CLIQUE) {
+        value = this->reweighting.CliqueValue(*this->currentGraph, runProps.phi.data());
+    }
+    if (type == REWEIGHTING::ORBITS || rank) {
+        runProps.image.Build(*this->currentGraph, runProps.phi.data(), this->currentPattern->nodes(), this->currentPattern,
+                             runProps.labelType != LABEL_TYPE::UNLABELED);
+        if (type == REWEIGHTING::ORBITS) {
+            value = this->reweighting.Value(runProps.image, *this->currentGraph);
+        }
+        if (rank) {
+            this->planRanking.Add(runProps.ranking, x, runProps.image, *this->currentGraph);
+        }
+    }
+    if (type != REWEIGHTING::NONE) {
+        runProps.rbSum += value;
+        runProps.rbSumOfSquares += value * value;
+        runProps.rbNodeSum += value;
+        runProps.rbNodeSumOfSquares += value * value;
+        runProps.rbNonZero += value > 0;
+    }
+}
+
+inline void Hops::MergeExtensions(const RunProps& runProps) {
+    if (!this->extensionsActive) {
+        return;
+    }
+    this->extensionTotals.rbSum += runProps.rbSum;
+    this->extensionTotals.rbSumOfSquares += runProps.rbSumOfSquares;
+    this->extensionTotals.rbStratifiedWithin += runProps.rbStratifiedWithin;
+    this->extensionTotals.rbNonZero += runProps.rbNonZero;
+    this->extensionTotals.tail.Merge(runProps.tail);
+    if (this->planRanking.Size() > 0) {
+        this->extensionTotals.ranking.Merge(runProps.ranking);
+    }
+}
+
+inline void Hops::FinishExtensions(const long double sum, const long double sumOfSquares) {
+    Evaluation& e = this->hopsEvaluation;
+    const long double R = (long double) this->possibleGraphImagesOfPatternRoot.size();
+    const UInt64 N = e.hopsIterations;
+    const ExtensionTotals& t = this->extensionTotals;
+    e.diagnostics = hops_diagnostics::Summarise(N, N - e.hopsZeroIterations, sum * R, sumOfSquares * R * R, t.tail,
+                                                t.perStratum, t.plainStratifiedWithin);
+    e.topWeights = t.tail.top;
+    if (this->reweighting.Type() != REWEIGHTING::NONE) {
+        e.rbDiagnostics = hops_diagnostics::Summarise(N, t.rbNonZero, t.rbSum, t.rbSumOfSquares, hops_diagnostics::TailTracker(),
+                                                      t.perStratum, t.rbStratifiedWithin);
+        e.rbEstimation = e.rbDiagnostics.estimate;
+    }
+    if (this->planRanking.Size() > 0) {
+        e.bestPlan = this->planRanking.Estimate(t.ranking, N, e.planSecondMoments, e.planSecondMomentErrors);
+    }
+}
+
+inline void Hops::IidRun(RunProps& runProps, unsigned int Id) {
+    using Clock = std::chrono::high_resolution_clock;
+    const auto start = Clock::now();
+    const UInt64 total = this->runParameters.iid_iterations;
+    const UInt64 chunkSize = this->runParameters.iid_chunk_size;
+    const UInt64 chunks = total / chunkSize + (total % chunkSize != 0);
+    const UInt64 firstChunk = this->runParameters.iid_first_chunk;
+    std::vector<long double> chunkSums(this->runParameters.record_chunk_sums ? chunks : 0, 0);
+    const long double rootImages = (long double) this->possibleGraphImagesOfPatternRoot.size();
+    long double sum = 0;
+    long double sumOfSquares = 0;
+    UInt64 iterations = 0;
+    UInt64 zeros = 0;
+    int teamSize = 1;
+    std::map<UInt64, UInt64> histogram;
+#pragma omp parallel default(none) firstprivate(runProps, Id) shared(histogram, chunkSums, teamSize, chunks, total, chunkSize, firstChunk, rootImages, possibleGraphImagesOfPatternRoot) reduction(+: sum, sumOfSquares, iterations, zeros)
+    {
+        if (hops_detail::thread_num() == 0) {
+            teamSize = hops_detail::num_threads();
+        }
+#pragma omp for schedule(dynamic)
+        for (UInt64 c = 0; c < chunks; ++c) {
+            // every chunk has its own stream: the samples do not depend on the threads or the schedule
+            hops_detail::SeedStream(runProps.gen, runProps.seed, firstChunk + c, hops_detail::iid_run_stream);
+            const UInt64 end = std::min(total, (c + 1) * chunkSize);
+            long double chunkSum = 0;
+            long double chunkSumOfSquares = 0;
+            for (UInt64 i = c * chunkSize; i < end; ++i) {
+                InitEstimation(Id, runProps, possibleGraphImagesOfPatternRoot, true);
+                if (runProps.labelType == LABEL_TYPE::UNLABELED) {
+                    UnlabeledEmbedding(Id, chunkSum, chunkSumOfSquares, zeros, runProps);
+                } else {
+                    LabeledEmbeddings(Id, chunkSum, chunkSumOfSquares, zeros, runProps);
+                }
+                ++iterations;
+            }
+            sum += chunkSum;
+            sumOfSquares += chunkSumOfSquares;
+            if (!chunkSums.empty()) {
+                chunkSums[c] = chunkSum * rootImages;
+            }
+        }
+#pragma omp critical
+        {
+            for (const auto& [value, count] : runProps.histogram) {
+                histogram[value] += count;
+            }
+            MergeExtensions(runProps);
+        }
+    }
+    hopsEvaluation.hopsRuntime = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+    hopsEvaluation.hopsIterations = iterations;
+    hopsEvaluation.hopsZeroIterations = zeros;
+    hopsEvaluation.snapshotIterations = {iterations};
+    hopsEvaluation.threads = teamSize;
+    hopsEvaluation.parameters.thread_num = teamSize;
+    hopsEvaluation.chunkSums = std::move(chunkSums);
+    std::vector<long double> snapshots{iterations == 0 ? 0 : sum / (long double) iterations};
+    if (runParameters.single_number) {
+        EvaluateResult(snapshots, sum, sumOfSquares);
+    } else {
+        EvaluateResult(histogram, snapshots);
+    }
+}
 
 #endif //HOPS_HOPS_H

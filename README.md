@@ -46,6 +46,16 @@ Estimating pattern (tree/graph) embedding counts by sampling.
 1. Construct class: `Hops(GraphData, Parameters)`
 2. Run hops: `Hops::Run(int graphId, GraphStruct pattern, RunParameters)`
 
+Notes:
+- Random streams: `FastRun` (`iteration_per_node`) seeds the generator of every root image from (seed, root image),
+  `RandomRun` (`runtime`) every thread from (seed, thread), both through a `std::seed_seq` (`hops_detail::SeedStream`).
+  FastRun results do not depend on the thread count. Until Nov 2026 the generators were seeded with `seed + root` and
+  `seed + thread`, so runs with consecutive seeds shared streams and their estimates were correlated (ChoPS-L2);
+  **since that fix a given seed produces different numbers than before.**
+- A user `RunParameters::spanningTree` must be directed away from its root (one node of in-degree 0, all others
+  in-degree 1); otherwise `Run` throws `std::invalid_argument` (ChoPS-L1).
+- `Evaluation::threads` is the number of threads that actually ran (ChoPS-L4).
+
 ### Geodesic Core [(paper)](https://arxiv.org/abs/2206.07350)
 See `include/Algorithms/GeodesicCore/`.
 

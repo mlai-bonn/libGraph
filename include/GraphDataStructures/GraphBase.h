@@ -1306,32 +1306,25 @@ inline void GraphStruct::Save(const SaveParams& saveParams) {
             break;
         }
         case GraphFormat::PEREGRINE_SMALL: {
-            // one edge per line: "u label(u) v label(v)" for labeled graphs, "u v" otherwise
+            // one edge per line: "u label(u) v label(v)" for labeled graphs, "u v" otherwise. Every line ends with
+            // '\n' (ChoPS-D2: Peregrine's converter drops an unterminated last line, i.e. the last edge)
             std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            bool FirstLine = true;
             this->ForEachStoredEdge([&](INDEX Src, INDEX Dst) {
-                if (!FirstLine) {
-                    Out << '\n';
-                }
-                FirstLine = false;
                 if (labeled) {
-                    Out << Src << " " << label(Src) << " " << Dst << " " << label(Dst);
+                    Out << Src << " " << label(Src) << " " << Dst << " " << label(Dst) << '\n';
                 } else {
-                    Out << Src << " " << Dst;
+                    Out << Src << " " << Dst << '\n';
                 }
             });
             break;
         }
         case GraphFormat::PEREGRINE_DATA: {
-            // edges "u v" plus, for labeled graphs, a .peregrine_label file with "node label" lines
+            // edges "u v" plus, for labeled graphs, a .peregrine_label file with "node label" lines. Every line ends
+            // with '\n' (ChoPS-D2: Peregrine's converter drops an unterminated last line, i.e. the last edge).
+            // Self-loops are written as stored; Peregrine's converter drops them.
             std::ofstream Out(saveName + ".peregrine", std::ios::out);
-            bool FirstLine = true;
             this->ForEachStoredEdge([&](INDEX Src, INDEX Dst) {
-                if (!FirstLine) {
-                    Out << '\n';
-                }
-                FirstLine = false;
-                Out << Src << " " << Dst;
+                Out << Src << " " << Dst << '\n';
             });
             if (labeled) {
                 std::ofstream OutLabels(saveName + ".peregrine_label", std::ios::out);

@@ -46,6 +46,7 @@ public:
 
     std::vector<T> graphData;
     T& operator[](size_t index){return graphData[index];};
+    const T& operator[](size_t index) const{return graphData[index];};
     [[nodiscard]] INDEX size() const{return static_cast<INDEX>(graphData.size());};
 
     // Setter and getter

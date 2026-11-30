@@ -293,7 +293,7 @@ TEST(IOWriters, PeregrineOutput) {
     g.Save({.graphPath = out, .Name = "small", .Format = GraphFormat::PEREGRINE_SMALL});
     std::ifstream small(out + "small.peregrine");
     const std::string small_text((std::istreambuf_iterator<char>(small)), std::istreambuf_iterator<char>());
-    EXPECT_EQ(small_text, "0 12 1 3\n1 3 2 4");
+    EXPECT_EQ(small_text, "0 12 1 3\n1 3 2 4\n"); // ChoPS-D2: every line ends with a newline
     g.Save({.graphPath = out, .Name = "data", .Format = GraphFormat::PEREGRINE_DATA});
     std::ifstream labels(out + "data.peregrine_label"); // used to be written next to graphPath + _name, without separator
     const std::string label_text((std::istreambuf_iterator<char>(labels)), std::istreambuf_iterator<char>());
@@ -302,7 +302,7 @@ TEST(IOWriters, PeregrineOutput) {
     unlabeled.Save({.graphPath = out, .Name = "plain", .Format = GraphFormat::PEREGRINE_SMALL});
     std::ifstream plain(out + "plain.peregrine");
     const std::string plain_text((std::istreambuf_iterator<char>(plain)), std::istreambuf_iterator<char>());
-    EXPECT_EQ(plain_text, "0 1\n1 2"); // used to contain blank lines
+    EXPECT_EQ(plain_text, "0 1\n1 2\n"); // used to contain blank lines (and, ChoPS-D2, no final newline)
     EXPECT_THROW(g.Save({.graphPath = out, .Name = "x", .Format = GraphFormat::DIMACS}), std::invalid_argument);
 }
 
