@@ -4,12 +4,27 @@
 
 #ifndef GED_STRUCTS_H
 #define GED_STRUCTS_H
-#include <iosfwd>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <list>
+#include <random>
+#include <set>
 #include <stdexcept>
+#include <string>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "typedefs.h"
 #include "GraphDataStructures/GraphBase.h"
+
+/* Node-map sentinels (P-43). GEDLIB marks an unmapped node with ged::GEDGraph::dummy_node(), which is
+ * SIZE_MAX - 1; any id >= the other graph's node count is treated as "not mapped". GED_INVALID_NODE marks a
+ * node that no longer exists in the current edit-path graph (source_to_current after a deletion).
+ */
+inline constexpr NodeId GED_DUMMY_NODE = std::numeric_limits<NodeId>::max() - 1;
+inline constexpr NodeId GED_INVALID_NODE = std::numeric_limits<NodeId>::max();
 
 
 enum class EditType {
@@ -99,27 +114,37 @@ inline std::string EditPathStrategyToStringShort(const EditPathStrategy& strateg
             return "r-E";
         case EditPathStrategy::RelabelNodes:
             return "r-N";
+        // P-42: the Random* variants used to map to "", so folder names did not describe the ordering
+        case EditPathStrategy::RandomDeleteEdges:
+            return "rd-E";
+        case EditPathStrategy::RandomInsertEdges:
+            return "ri-E";
+        case EditPathStrategy::RandomDeleteNodes:
+            return "rd-N";
+        case EditPathStrategy::RandomInsertNodes:
+            return "ri-N";
+        case EditPathStrategy::RandomRelabelEdges:
+            return "rr-E";
+        case EditPathStrategy::RandomRelabelNodes:
+            return "rr-N";
         case EditPathStrategy::DeleteIsolatedNodes:
             return "d-IsoN";
-        default:
-            return "";
     }
+    return "";
 }
 
 inline std::string EditPathStrategiesToStringShort(const std::vector<EditPathStrategy>& strategies) {
-    // For naming output folders
+    // For naming output folders: the short names joined with '_' (empty for an empty list)
     std::string result;
-    // join strategies with _
-    for (size_t i = 0; i < strategies.size(); ++i) {
-        auto strategy_string = EditPathStrategyToStringShort(strategies[i]);
-        result += strategy_string;
-        if (strategy_string != "" && i < strategies.size() - 1) {
+    for (const auto& strategy : strategies) {
+        const auto strategy_string = EditPathStrategyToStringShort(strategy);
+        if (strategy_string.empty()) {
+            continue;
+        }
+        if (!result.empty()) {
             result += "_";
         }
-    }
-    // remove last char if it is _
-    if (result.back() == '_') {
-        result.pop_back();
+        result += strategy_string;
     }
     return result;
 }
@@ -192,241 +217,110 @@ inline std::vector<EditPathStrategy> StringToEditPathStrategies(const std::strin
 
 
 
-inline bool GetValidStrategy(std::vector<EditPathStrategy>& strategies) {
-    // must contain only Random (Random with DeleteIsolatedNodes) or some combination of the six operations (each at most once) if an operation is missing add Random at the end
-    bool has_random = false;
-    bool has_delete_isolated_nodes = false;
+namespace ged_detail {
 
-    bool has_delete_edges = false;
-    bool has_insert_edges = false;
-    bool has_delete_nodes = false;
-    bool has_insert_nodes = false;
-    bool has_relabel_edges = false;
-    bool has_relabel_nodes = false;
-    bool has_random_delete_edges = false;
-    bool has_random_insert_edges = false;
-    bool has_random_delete_nodes = false;
-    bool has_random_insert_nodes = false;
-    bool has_random_relabel_edges = false;
-    bool has_random_relabel_nodes = false;
-
-    int counter = 0;
-    while (counter < strategies.size()) {
-        auto strategy = strategies[counter];
-        ++counter;
-        switch (strategy) {
-            case EditPathStrategy::Random:
-                if (has_random) {
-                    // remove duplicate Random strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                has_random = true;
-                if (strategies.size() == 2) {
-                    if (strategies[0] != EditPathStrategy::DeleteIsolatedNodes && strategies[1] != EditPathStrategy::DeleteIsolatedNodes && strategies[0] != EditPathStrategy::Random && strategies[1] != EditPathStrategy::Random) {
-                        std::cerr << "Error: Random strategy can only be combined with DeleteIsolatedNodes." << std::endl;
-                        return false;
-                    }
-                }
-                if (strategies.size() > 2) {
-                    std::cerr << "Error: Random strategy can only be combined with DeleteIsolatedNodes." << std::endl;
-                    return false;
-                }
-                break;
-            case EditPathStrategy::DeleteEdges:
-                if (has_delete_edges) {
-                    // remove duplicate DeleteEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_delete_edges) {
-                    std::cerr << "Error: DeleteEdges strategy cannot be combined with RandomDeleteEdges." << std::endl;
-                    return false;
-                }
-                has_delete_edges = true;
-                break;
-            case EditPathStrategy::InsertEdges:
-                if (has_insert_edges) {
-                    // remove duplicate InsertEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_insert_edges) {
-                    std::cerr << "Error: InsertEdges strategy cannot be combined with RandomInsertEdges." << std::endl;
-                    return false;
-                }
-                has_insert_edges = true;
-                break;
-            case EditPathStrategy::DeleteNodes:
-                if (has_delete_nodes) {
-                    // remove duplicate DeleteNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_delete_nodes) {
-                    std::cerr << "Error: DeleteNodes strategy cannot be combined with RandomDeleteNodes." << std::endl;
-                    return false;
-                }
-                has_delete_nodes = true;
-                break;
-            case EditPathStrategy::InsertNodes:
-                if (has_insert_nodes) {
-                    // remove duplicate InsertNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_insert_nodes) {
-                    std::cerr << "Error: InsertNodes strategy cannot be combined with RandomInsertNodes." << std::endl;
-                    return false;
-                }
-                has_insert_nodes = true;
-                break;
-            case EditPathStrategy::RelabelEdges:
-                if (has_relabel_edges) {
-                    // remove duplicate RelabelEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_relabel_edges) {
-                    std::cerr << "Error: RelabelEdges strategy cannot be combined with RandomRelabelEdges." << std::endl;
-                    return false;
-                }
-                has_relabel_edges = true;
-                break;
-            case EditPathStrategy::RelabelNodes:
-                if (has_relabel_nodes) {
-                    // remove duplicate RelabelNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_random_relabel_nodes) {
-                    std::cerr << "Error: RelabelNodes strategy cannot be combined with RandomRelabelNodes." << std::endl;
-                    return false;
-                }
-                has_relabel_nodes = true;
-                break;
-            case EditPathStrategy::RandomDeleteEdges:
-                if (has_random_delete_edges) {
-                    // remove duplicate RandomDeleteEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_delete_edges) {
-                    std::cerr << "Error: RandomDeleteEdges strategy cannot be combined with DeleteEdges." << std::endl;
-                    return false;
-                }
-                has_random_delete_edges = true;
-                break;
-            case EditPathStrategy::RandomInsertEdges:
-                if (has_random_insert_edges) {
-                    // remove duplicate RandomInsertEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_insert_edges) {
-                    std::cerr << "Error: RandomInsertEdges strategy cannot be combined with InsertEdges." << std::endl;
-                    return false;
-                }
-                has_random_insert_edges = true;
-                break;
-            case EditPathStrategy::RandomDeleteNodes:
-                if (has_random_delete_nodes) {
-                    // remove duplicate RandomDeleteNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_delete_nodes) {
-                    std::cerr << "Error: RandomDeleteNodes strategy cannot be combined with DeleteNodes." << std::endl;
-                    return false;
-                }
-                has_random_delete_nodes = true;
-                break;
-            case EditPathStrategy::RandomInsertNodes:
-                if (has_random_insert_nodes) {
-                   // remove duplicate RandomInsertNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_insert_nodes) {
-                    std::cerr << "Error: RandomInsertNodes strategy cannot be combined with InsertNodes." << std::endl;
-                    return false;
-                }
-                has_random_insert_nodes = true;
-                break;
-            case EditPathStrategy::RandomRelabelEdges:
-                if (has_random_relabel_edges) {
-                    // remove duplicate RandomRelabelEdges strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_relabel_edges) {
-                    std::cerr << "Error: RandomRelabelEdges strategy cannot be combined with RelabelEdges." << std::endl;
-                    return false;
-                }
-                has_random_relabel_edges = true;
-                break;
-            case EditPathStrategy::RandomRelabelNodes:
-                if (has_random_relabel_nodes) {
-                    // remove duplicate RandomRelabelNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                if (has_relabel_nodes) {
-                    std::cerr << "Error: RandomRelabelNodes strategy cannot be combined with RelabelNodes." << std::endl;
-                    return false;
-                }
-                has_random_relabel_nodes = true;
-                break;
-            case EditPathStrategy::DeleteIsolatedNodes:
-                if (has_delete_isolated_nodes) {
-                    // remove duplicate DeleteIsolatedNodes strategies
-                    strategies.erase(strategies.begin() + counter - 1);
-                    --counter;
-                    continue;
-                }
-                has_delete_isolated_nodes = true;
-                break;
+/* Normalises an edit-path strategy list in place (P-42, set based):
+ *  - duplicates are dropped (the first occurrence is kept);
+ *  - an empty list becomes {Random};
+ *  - Random may only be combined with DeleteIsolatedNodes;
+ *  - X and RandomX exclude each other;
+ *  - for every kind of operation that is neither fixed (X) nor random (RandomX), RandomX is appended.
+ * On an invalid list it returns false, leaves the list unchanged and describes the problem in error.
+ */
+inline bool NormalizeStrategies(std::vector<EditPathStrategy>& strategies, std::string& error) {
+    using S = EditPathStrategy;
+    std::vector<S> unique;
+    std::set<S> seen;
+    for (const S s : strategies) {
+        if (seen.insert(s).second) {
+            unique.push_back(s);
         }
     }
-    // If empty add Random
-    if (strategies.empty()) {
-        strategies.push_back(EditPathStrategy::Random);
+    if (unique.empty()) {
+        strategies = {S::Random};
         return true;
     }
-    if (has_random) {
-            return  true;
+    if (seen.contains(S::Random)) {
+        for (const S s : unique) {
+            if (s != S::Random && s != S::DeleteIsolatedNodes) {
+                error = "Random strategy can only be combined with DeleteIsolatedNodes (got " + EditPathStrategyToString(s) + ")";
+                return false;
+            }
+        }
+        strategies = std::move(unique);
+        return true;
     }
-     // If some strategies are not present the default is their random version
-    if (!has_delete_edges) {
-        strategies.push_back(EditPathStrategy::RandomDeleteEdges);
+    const std::pair<S, S> kinds[] = {
+        {S::DeleteEdges, S::RandomDeleteEdges},   {S::InsertEdges, S::RandomInsertEdges},
+        {S::DeleteNodes, S::RandomDeleteNodes},   {S::InsertNodes, S::RandomInsertNodes},
+        {S::RelabelEdges, S::RandomRelabelEdges}, {S::RelabelNodes, S::RandomRelabelNodes},
+    };
+    for (const auto& [fixed, random] : kinds) {
+        if (seen.contains(fixed) && seen.contains(random)) {
+            error = EditPathStrategyToString(fixed) + " strategy cannot be combined with " + EditPathStrategyToString(random);
+            return false;
+        }
     }
-    if (!has_insert_edges) {
-        strategies.push_back(EditPathStrategy::RandomInsertEdges);
+    // missing kinds default to their random version (has_X || has_random_X counts as present)
+    for (const auto& [fixed, random] : kinds) {
+        if (!seen.contains(fixed) && !seen.contains(random)) {
+            unique.push_back(random);
+        }
     }
-    if (!has_delete_nodes) {
-        strategies.push_back(EditPathStrategy::RandomDeleteNodes);
+    strategies = std::move(unique);
+    return true;
+}
+
+/* A uniformly distributed integer in [low, high], from the raw 32-bit output of std::mt19937 by rejection
+ * sampling. Unlike std::uniform_int_distribution (implementation-defined), the result is the same with every
+ * standard library, so a seed gives the same edit path everywhere (C4-17).
+ */
+inline size_t UniformIndex(std::mt19937& generator, const size_t low, const size_t high) {
+    if (high <= low) {
+        return low;
     }
-    if (!has_insert_nodes) {
-        strategies.push_back(EditPathStrategy::RandomInsertNodes);
+    const uint64_t range = static_cast<uint64_t>(high - low) + 1; // >= 2
+    if (range <= (uint64_t{1} << 32)) {
+        // reject the top (2^32 mod range) values so that x % range is unbiased
+        const uint64_t limit = (uint64_t{1} << 32) - ((uint64_t{1} << 32) % range);
+        uint64_t x;
+        do {
+            x = static_cast<uint64_t>(generator());
+        } while (x >= limit);
+        return low + static_cast<size_t>(x % range);
     }
-    if (!has_relabel_edges) {
-        strategies.push_back(EditPathStrategy::RandomRelabelEdges);
+    const uint64_t threshold = (uint64_t{0} - range) % range; // 2^64 mod range
+    uint64_t x;
+    do {
+        x = (static_cast<uint64_t>(generator()) << 32) | static_cast<uint64_t>(generator());
+    } while (x < threshold);
+    return low + static_cast<size_t>(x % range);
+}
+
+/* Fisher-Yates shuffle with UniformIndex (std::shuffle is implementation-defined). */
+template<typename V>
+void Shuffle(std::vector<V>& values, std::mt19937& generator) {
+    for (size_t i = values.size(); i > 1; --i) {
+        const size_t j = UniformIndex(generator, 0, i - 1);
+        std::swap(values[i - 1], values[j]);
     }
-    if (!has_relabel_nodes) {
-        strategies.push_back(EditPathStrategy::RandomRelabelNodes);
+}
+
+/* Boost-style hash combination (P-27): the old shift-xor gave e.g. edges (2,0) and (0,1) the same hash. */
+inline void hash_combine(size_t& seed, const size_t value) {
+    seed ^= value + static_cast<size_t>(0x9e3779b97f4a7c15ULL) + (seed << 6) + (seed >> 2);
+}
+
+} // namespace ged_detail
+
+/* Normalises the strategy list (see ged_detail::NormalizeStrategies). Returns false and prints the reason
+ * to std::cerr for an invalid list. get_edit_path normalises its list itself and throws instead.
+ */
+inline bool GetValidStrategy(std::vector<EditPathStrategy>& strategies) {
+    std::string error;
+    if (!ged_detail::NormalizeStrategies(strategies, error)) {
+        std::cerr << "Error: " << error << "." << std::endl;
+        return false;
     }
     return true;
 }
@@ -500,8 +394,8 @@ inline std::ostream& operator<<(std::ostream& os, const OperationObject& operati
 
 
 struct EditOperation {
-    OperationObject operationObject;
-    EditType type;
+    OperationObject operationObject = OperationObject::NODE;
+    EditType type = EditType::INSERT;
     NodeId node = -1;
     EDGE edge = {-1, -1};
 
@@ -546,12 +440,12 @@ struct EditOperation {
 class EditOperationHash {
 public:
     size_t operator()(const EditOperation& operation) const {
-        size_t h1 = std::hash<int>()(static_cast<int>(operation.operationObject));
-        size_t h2 = std::hash<int>()(static_cast<int>(operation.type));
-        size_t h3 = std::hash<NodeId>()(operation.node);
-        size_t h4 = std::hash<INDEX>()(operation.edge.first);
-        size_t h5 = std::hash<INDEX>()(operation.edge.second);
-        return h1 ^ (h2 << 1) ^ (h3 << 2) ^ (h4 << 3) ^ (h5 << 4); // combine hashes
+        size_t seed = std::hash<int>()(static_cast<int>(operation.operationObject));
+        ged_detail::hash_combine(seed, std::hash<int>()(static_cast<int>(operation.type)));
+        ged_detail::hash_combine(seed, std::hash<NodeId>()(operation.node));
+        ged_detail::hash_combine(seed, std::hash<INDEX>()(operation.edge.first));
+        ged_detail::hash_combine(seed, std::hash<INDEX>()(operation.edge.second));
+        return seed;
     }
 };
 
@@ -572,13 +466,13 @@ inline std::ostream& operator<<(std::ostream& os, const EditOperation& operation
     }
     switch (operation.type) {
         case EditType::INSERT:
-            os << " INSERT" << std::endl;
+            os << " INSERT" << '\n';
             break;
         case EditType::DELETE:
-            os << " DELETE" << std::endl;
+            os << " DELETE" << '\n';
             break;
         case EditType::RELABEL:
-            os << " RELABEL" << std::endl;
+            os << " RELABEL" << '\n';
             break;
     }
     return os;
@@ -586,14 +480,14 @@ inline std::ostream& operator<<(std::ostream& os, const EditOperation& operation
 
 template<typename T>
 struct EditPath {
-    double total_costs;
+    double total_costs = 0;
     std::unordered_set<EditOperation, EditOperationHash> edit_operations;
     std::vector<EditOperation> sequence_of_operations;
     std::vector<EditOperation> sequence_of_operations_current;
     std::vector<T> edit_path_graphs;
 
-    T* source_graph;
-    T* target_graph;
+    T* source_graph = nullptr;
+    T* target_graph = nullptr;
 
     // tmp variables
     std::vector<NodeId> source_to_current = std::vector<NodeId>();
@@ -609,7 +503,15 @@ struct EditPath {
     std::unordered_set<EditOperation, EditOperationHash> remaining_edge_relabels;
     std::unordered_set<EditOperation, EditOperationHash> remaining_node_relabels;
 
+    // appends graph as the next step and records the operation (kept for callers; get_edit_path uses
+    // PushStep + Record, which copy the last graph once per step instead of three times, C4-13)
     void Update(T graph, const EditOperation& operation, const EditOperation& operation_current);
+    // appends a copy of the last graph, named <source>_step_<k>_<target>, and returns it for in-place changes
+    T& PushStep();
+    // records an applied operation (in source/target ids and in current ids) and marks it as done
+    void Record(const EditOperation& operation, const EditOperation& operation_current);
+    // true while the operation (in source/target space) has not been applied yet
+    [[nodiscard]] bool IsRemaining(const EditOperation& operation) const;
 };
 
 // print Edit Path using the sequence of operations
@@ -626,9 +528,24 @@ inline std::ostream& operator<<(std::ostream& os, const EditPath<T>& edit_path) 
 template<typename T>
 void EditPath<T>::Update(T graph, const EditOperation& operation, const EditOperation& operation_current) {
     this->edit_path_graphs.emplace_back(std::move(graph));
+    Record(operation, operation_current);
+}
+
+template<typename T>
+T& EditPath<T>::PushStep() {
+    const std::string name = source_graph->GetName() + "_step_" + std::to_string(edit_path_graphs.size()) + "_" + target_graph->GetName();
+    // push_back of an element of the same vector is well defined (also when it reallocates)
+    edit_path_graphs.push_back(edit_path_graphs.back());
+    T& graph = edit_path_graphs.back();
+    graph.SetName(name);
+    return graph;
+}
+
+template<typename T>
+void EditPath<T>::Record(const EditOperation& operation, const EditOperation& operation_current) {
     this->sequence_of_operations.push_back(operation);
     this->sequence_of_operations_current.push_back(operation_current);
-    this->remaining_operations.remove(operation);
+    // remaining_operations is not searched here (C4-16: O(L) per step); get_edit_path skips applied operations
     if (operation.operationObject == OperationObject::NODE) {
         if (operation.type == EditType::DELETE) {
             this->remaining_node_deletions.erase(operation);
@@ -646,6 +563,24 @@ void EditPath<T>::Update(T graph, const EditOperation& operation, const EditOper
             this->remaining_edge_relabels.erase(operation);
         }
     }
+}
+
+template<typename T>
+bool EditPath<T>::IsRemaining(const EditOperation& operation) const {
+    if (operation.operationObject == OperationObject::NODE) {
+        switch (operation.type) {
+            case EditType::DELETE: return remaining_node_deletions.contains(operation);
+            case EditType::INSERT: return remaining_node_insertions.contains(operation);
+            case EditType::RELABEL: return remaining_node_relabels.contains(operation);
+        }
+    } else if (operation.operationObject == OperationObject::EDGE) {
+        switch (operation.type) {
+            case EditType::DELETE: return remaining_edge_deletions.contains(operation);
+            case EditType::INSERT: return remaining_edge_insertions.contains(operation);
+            case EditType::RELABEL: return remaining_edge_relabels.contains(operation);
+        }
+    }
+    return false;
 }
 
 #endif //GED_STRUCTS_H

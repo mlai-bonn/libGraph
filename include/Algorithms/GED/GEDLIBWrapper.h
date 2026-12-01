@@ -2,15 +2,20 @@
 // Created by florian on 09.09.25.
 //
 
+// For the following code GEDLIB has to be included and GEDLIB must be defined (e.g. -DGEDLIB).
+// The GEDLIB check sits outside the include guard: if this header is first included without
+// GEDLIB, a later include with GEDLIB defined still gets the wrapper. Without GEDLIB the header
+// is intentionally empty (no #error, so the GED umbrella stays usable without GEDLIB).
+#ifdef GEDLIB
 #ifndef GED_LIB_WRAPPER_H
 #define GED_LIB_WRAPPER_H
 
-// For the following code GEDLIB has to be included and #define GEDLIB must be set in the main file
-#ifdef GEDLIB
+#include <numeric>
+#include <string>
+#include <vector>
 #include "GEDFunctions.h"
 #include "GEDEvaluation.h"
 #include "src/env/ged_env.hpp"
-#include <numeric>
 
 // description of the wrapper functions
 
@@ -81,7 +86,8 @@ void AddGraphToGEDEnvironment(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::Label
     for (int i = 0; i < g.nodes(); ++i) {
         for (const auto j : g.get_neighbors(i)) {
             if (i < j) {
-                INDEX edge_label = (INDEX) g.GetEdgeData({i,j}, "label");
+                // the same value get_edit_operations compares (C4-09)
+                const INDEX edge_label = ged_detail::EdgeLabelID(g, EDGE(i, j));
                 env.add_edge(last_graph_id, i, j, edge_label);
             }
         }
@@ -106,21 +112,18 @@ void InitializeGEDEnvironment(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::Label
 
 template<typename T>
 GEDEvaluation<T> ComputeGEDResult(const ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID>& env, const GraphData<T>& graphs, const int source_graph_id, const int target_graph_id){
-    ged::NodeMap node_map = env.get_node_map(source_graph_id, target_graph_id);
-    std::pair<Nodes, Nodes> mapping;
-    for (const auto x : node_map.get_forward_map()) {
-        mapping.first.push_back(x);
-    }
-    for (const auto x : node_map.get_backward_map()) {
-        mapping.second.push_back(x);
-    }
+    // get_node_map (and get_forward_map/get_backward_map) return by value: call each once (C4-16)
+    const ged::NodeMap node_map = env.get_node_map(source_graph_id, target_graph_id);
+    const std::vector<ged::GEDGraph::NodeID> forward = node_map.get_forward_map();
+    const std::vector<ged::GEDGraph::NodeID> backward = node_map.get_backward_map();
+    std::pair<Nodes, Nodes> mapping{Nodes(forward.begin(), forward.end()), Nodes(backward.begin(), backward.end())};
     T* gp = const_cast<T*>(&graphs.graphData[source_graph_id]);
     T* gq = const_cast<T*>(&graphs.graphData[target_graph_id]);
 
     ged::GEDGraph::GraphID i = source_graph_id;
     ged::GEDGraph::GraphID j = target_graph_id;
     GEDEvaluation<T> result = {
-        env.get_node_map(i,j).induced_cost(),
+        node_map.induced_cost(),
         env.get_lower_bound(i,j),
         env.get_upper_bound(i,j),
         std::pair<T*, T*>{gp, gq},
@@ -132,32 +135,30 @@ GEDEvaluation<T> ComputeGEDResult(const ged::GEDEnv<ged::LabelID, ged::LabelID, 
     return result;
 }
 
+/* True for the exact GUROBI-based methods F1 and F2. GEDLIB only declares them when GUROBI is
+ * defined, so the check is done here at namespace scope (no #ifdef inside the inline bodies).
+ */
+#ifdef GUROBI
+inline bool IsExactGurobiMethod(ged::Options::GEDMethod method) {
+    return method == ged::Options::GEDMethod::F1 || method == ged::Options::GEDMethod::F2;
+}
+#else
+inline bool IsExactGurobiMethod(ged::Options::GEDMethod) {
+    return false;
+}
+#endif
+
+/* P-43: sets result.valid both ways and returns it. Invalid are: exact methods (F1, F2) whose lower and upper
+ * bound differ (the time limit was hit), and node maps that are not a consistent partial bijection (see
+ * GEDEvaluation::consistent_node_mapping; F1/F2 can return such maps when run in parallel).
+ */
 template<typename T>
 bool CheckResultValidity(GEDEvaluation<T>& result, ged::Options::GEDMethod method) {
-    // if exact method F1 or F2 is used and the lower bound is not equal to the upper bound, then the time limit was reached and the result is invalid
-    if (method == ged::Options::GEDMethod::F1 || method == ged::Options::GEDMethod::F2) {
-        if (result.lower_bound != result.upper_bound) {
-            //std::cout << "Time limit reached for graphs " << i << " and " << j << ". Skipping." << std::endl;
-            result.valid = false;
-            return false;
-        }
-    }
-    // Check valid mappings: due to parallelization issues in F1 and F2, some mappings can be invalid (i.e., some nodes are mapped to the same node, which should not happen in a valid mapping). In this case, we also set the result to invalid and save it to binary.
-    const auto& fst = result.node_mapping.first;
-    const auto& snd = result.node_mapping.second;
-    const int fst_deleted_nodes = std::count_if(fst.begin(), fst.end(), [&](NodeId x){ return x > result.graphs.second->nodes(); });
-    const int snd_deleted_nodes = std::count_if(snd.begin(), snd.end(), [&](NodeId x){ return x > result.graphs.first->nodes(); });
-    auto first_set = std::set<std::decay_t<decltype(fst[0])>>{};
-    for (const auto& v : fst) first_set.insert(v);
-    auto second_set = std::set<std::decay_t<decltype(snd[0])>>{};
-    for (const auto& v : snd) second_set.insert(v);
-    bool has_duplicate = fst.size() - std::max(0, fst_deleted_nodes-1) != first_set.size() || snd.size() - std::max(0, snd_deleted_nodes-1) != second_set.size();
-    if (has_duplicate) {
-        //std::cout << "Invalid mapping for graphs " << i << " and " << j << ". Skipping." << std::endl;
+    if (IsExactGurobiMethod(method) && result.lower_bound != result.upper_bound) {
         result.valid = false;
         return false;
     }
-    return true;
+    return CheckNodeMapping(result);
 }
 
 template<typename T>
@@ -166,19 +167,14 @@ size_t ComputeGEDResults(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID> &
                                    const std::vector<std::pair<INDEX,INDEX>> &graph_ids,
                                    const std::string &results_path, ged::Options::GEDMethod method,
                                    const std::string& method_options) {
-    // check whether the output path exists
-    if (!std::filesystem::exists(results_path)) {
-        std::cout << "The output path " << results_path << " does not exist." << std::endl;
-        return 0;
-    }
     // check whether the file already exists in the output_path
     if (std::filesystem::exists(results_path + graph_data.GetName() + "_ged_mapping.bin")) {
         std::cout << "The mapping file for " << graph_data.GetName() << " already exist." << std::endl;
         std::cout << "Skipping computation." << std::endl;
         return 0;
     }
-    // create tmp directory
-    std::filesystem::create_directory(results_path);
+    // create the results directory when it is missing (P-43; it used to return early and then create it)
+    std::filesystem::create_directories(results_path);
     // counter for number of computed results
     int counter = 0;
     // time variable
@@ -196,12 +192,10 @@ size_t ComputeGEDResults(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID> &
         //std::cout << "Estimated time left: " << estimated_time_left / 60 << " minutes" << std::endl;
         env.run_method(i, j);
         GEDEvaluation<T> result = ComputeGEDResult(env, graph_data, i, j);
+        // invalid results are saved too (with valid == false), CreateAllEditPaths skips them
         if (!CheckResultValidity(result, method)) {
             GEDResultToBinary(results_path, result);
             continue;
-        }
-        else {
-            result.valid = true;
         }
         // Check validity of result
         // print calculated (approximated Distance)
@@ -214,7 +208,7 @@ size_t ComputeGEDResults(ged::GEDEnv<ged::LabelID, ged::LabelID, ged::LabelID> &
     return counter;
 }
 
-std::string GEDMethodToString(const ged::Options::GEDMethod method) {
+inline std::string GEDMethodToString(const ged::Options::GEDMethod method) {
     switch (method) {
 #ifdef GUROBI
         case ged::Options::GEDMethod::F1:
@@ -273,7 +267,7 @@ std::string GEDMethodToString(const ged::Options::GEDMethod method) {
     }
 }
 
-ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
+inline ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
 #ifdef GUROBI
     if (methodStr == "F1") return ged::Options::GEDMethod::F1;
     if (methodStr == "F2") return ged::Options::GEDMethod::F2;
@@ -305,7 +299,7 @@ ged::Options::GEDMethod GEDMethodFromString(const std::string& methodStr) {
     return ged::Options::GEDMethod::BP_BEAM;
 }
 
-std::string EditCostsToString(const ged::Options::EditCosts costs) {
+inline std::string EditCostsToString(const ged::Options::EditCosts costs) {
     switch (costs) {
         case ged::Options::EditCosts::CHEM_1:
             return "CHEM_1";
@@ -330,7 +324,7 @@ std::string EditCostsToString(const ged::Options::EditCosts costs) {
     }
 }
 
-ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
+inline ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
     if (costsStr == "CHEM_1") return ged::Options::EditCosts::CHEM_1;
     if (costsStr == "CHEM_2") return ged::Options::EditCosts::CHEM_2;
     if (costsStr == "CMU") return ged::Options::EditCosts::CMU;
@@ -348,6 +342,6 @@ ged::Options::EditCosts EditCostsFromString(const std::string& costsStr) {
 
 
 
-#endif
-
 #endif //GED_LIB_WRAPPER_H
+
+#endif // GEDLIB

@@ -2,7 +2,7 @@
 #include <chrono>
 #include <filesystem>
 #include <vector>
-#include <LoadSave.h>
+#include "LoadSave.h"
 
 #include "LoadSaveGraphDatasets.h"
 
@@ -30,7 +30,7 @@ int main() {
 
     LoadSaveGraphDatasets::PreprocessTUDortmundGraphData(dataset_name, input_path, output_path);
     GraphData<UDataGraph> loadedGraphs;
-    LoadSaveGraphDatasets::LoadPreprocessedTUDortmundGraphData(dataset_name, output_path, loadedGraphs);
+    LoadSaveGraphDatasets::LoadPreprocessedGraphData(dataset_name, output_path, loadedGraphs);
 
     // print the loaded graphs
     for ( auto &x : loadedGraphs.graphData) {

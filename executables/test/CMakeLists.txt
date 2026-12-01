@@ -1,16 +1,12 @@
+# Legacy manual test harness (not part of the root build, see PLAN.md P-05).
+#
+# The harness is kept for reference only: it does not compile against the current API (it uses
+# GraphStruct::LoadGraphsFromPath, GraphStruct::Convert, GraphClosureSP, ... which no longer exist)
+# and most of its checks read data sets from hard-coded paths outside the repository. Its
+# self-contained load/save checks were ported to Google_tests/tests/LegacyHarnessTests.cpp.
+#
+# Configuring this directory directly fails on purpose, instead of producing a target that cannot build.
 cmake_minimum_required(VERSION 3.20)
-project(testGraphLib)
-
-set(CMAKE_CXX_STANDARD 20)
-set(CMAKE_CXX_COMPILER /usr/bin/g++-11)
-
-find_package(OpenMP)
-if (OPENMP_FOUND)
-    set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${OpenMP_C_FLAGS}")
-    set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${OpenMP_CXX_FLAGS}")
-    set (CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} ${OpenMP_EXE_LINKER_FLAGS}")
-endif()
-
-add_executable(Test test.cpp load_save.h graph_functions.h closures.h ../../include/libGraph.h
-        ../../include/Algorithms/GED/GEDApproximation.h
-        ../../examples/graphs/main.cpp)
+project(testGraphLib LANGUAGES CXX)
+message(FATAL_ERROR "executables/test is a legacy harness that does not build against the current libGraph API. "
+                    "Use the GoogleTest suite instead: cmake -S <repo> -B build && ctest --test-dir build")

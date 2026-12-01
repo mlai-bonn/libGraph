@@ -2,10 +2,19 @@
 // Created by florian on 24.10.23.
 //
 
-#ifndef GOOGLE_TESTS_GRAPHALGORITHMSTESTS_H
-#define GOOGLE_TESTS_GRAPHALGORITHMSTESTS_H
+#include <algorithm>
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
 #include <gtest/gtest.h>
+
 #include "libGraph.h"
+#include "test_utils.h"
 
 TEST(SpanningSubgraphsTestSuite, ExampleBFSTreeUnconnected){
     GraphStruct graph = GraphStruct();
@@ -21,7 +30,7 @@ TEST(SpanningSubgraphsTestSuite, ExampleBFSTreeUnconnected){
         EXPECT_EQ(visited[i], true);
     }
 
-    graph = GraphStruct(10, {});
+    graph = GraphStruct("g", (INDEX) 10);
     components = BFSSpanningTree(graph, tree, 0, visited, distances);
     EXPECT_EQ(tree.nodes(), 10);
     EXPECT_EQ(tree.edges(), 0);
@@ -34,9 +43,9 @@ TEST(SpanningSubgraphsTestSuite, ExampleBFSTreeUnconnected){
         EXPECT_EQ(visited[i], true);
     }
 
-    graph = GraphStruct(4, {});
-    graph.add_edge(0, 1);
-    graph.add_edge(2, 3);
+    graph = GraphStruct("g", (INDEX) 4);
+    graph.AddEdge(0, 1);
+    graph.AddEdge(2, 3);
     components = BFSSpanningTree(graph, tree, 0, visited, distances);
     EXPECT_EQ(tree.nodes(), 4);
     EXPECT_EQ(tree.edges(), 2);
@@ -124,7 +133,7 @@ TEST(SpanningSubgraphsTestSuite, ExampleDFSTreeUnconnected){
         EXPECT_EQ(visited[i], true);
     }
 
-    graph = GraphStruct(10, {});
+    graph = GraphStruct("g", (INDEX) 10);
     components = DFSSpanningTree(graph, tree, 0, visited, distances);
     EXPECT_EQ(tree.nodes(), 10);
     EXPECT_EQ(tree.edges(), 0);
@@ -137,9 +146,9 @@ TEST(SpanningSubgraphsTestSuite, ExampleDFSTreeUnconnected){
         EXPECT_EQ(visited[i], true);
     }
 
-    graph = GraphStruct(4, {});
-    graph.add_edge(0, 1);
-    graph.add_edge(2, 3);
+    graph = GraphStruct("g", (INDEX) 4);
+    graph.AddEdge(0, 1);
+    graph.AddEdge(2, 3);
     components = DFSSpanningTree(graph, tree, 0, visited, distances);
     EXPECT_EQ(tree.nodes(), 4);
     EXPECT_EQ(tree.edges(), 2);
@@ -174,10 +183,10 @@ TEST(BiconnectedComponentTestSuite, ExampleBiconnectedComponent){
 TEST(BiconnectedComponentTestSuite, ExampleChainOfCircles) {
     int size = 3;
     int circle_number = 3;
-    GraphStruct n_circles = GraphStruct(circle_number * (size - 1) + 1, {});
+    GraphStruct n_circles = GraphStruct("n_circles", (INDEX) (circle_number * (size - 1) + 1));
     for (int i = 0; i < circle_number; ++i) {
         for (int j = 0; j < size; ++j) {
-            n_circles.add_edge(i * (size - 1) + j, i * (size - 1) + (j + 1) % size);
+            n_circles.AddEdge(i * (size - 1) + j, i * (size - 1) + (j + 1) % size);
         }
     }
     std::vector<std::vector<NodeId>> components;
@@ -200,8 +209,8 @@ TEST(BiconnectedComponentTestSuite, ExampleCircleWithSpikes) {
     int spikes = 3;
     GraphStruct spike_circle = SimplePatterns::Circle(size);
     for (int i = 0; i < std::min(size, spikes); ++i) {
-        NodeId new_node = spike_circle.add_node();
-        spike_circle.add_edge(i, new_node);
+        NodeId new_node = spike_circle.AddNode();
+        spike_circle.AddEdge(i, new_node);
     }
     std::vector<std::vector<NodeId>> components;
     GraphAlgorithms::GetBiconnectedComponents(spike_circle, components);
@@ -228,41 +237,40 @@ TEST(BiconnectedComponentTestSuite, ExampleCircleWithSpikesGraphExtended) {
     int spikes = 3;
     GraphExtended spike_circle = GraphExtended(SimplePatterns::Circle(size));
     for (int i = 0; i < std::min(size, spikes); ++i) {
-        NodeId new_node = spike_circle.add_node();
-        spike_circle.add_edge(i, new_node);
+        NodeId new_node = spike_circle.AddNode();
+        spike_circle.AddEdge(i, new_node);
     }
+    // the order of the components is not specified (and differs from the GraphStruct overload)
     std::vector<std::vector<NodeId>> components;
     GraphAlgorithms::GetBiconnectedComponents(spike_circle, components);
-    EXPECT_EQ(components.size(), size + 1);
-    EXPECT_EQ(components[0].size(), 2);
-    EXPECT_EQ(components[1].size(), 2);
-    EXPECT_EQ(components[2].size(), 2);
-    EXPECT_EQ(components[3].size(), 3);
+    std::vector<size_t> component_sizes;
+    for (const auto& component : components) {
+        component_sizes.push_back(component.size());
+    }
+    std::sort(component_sizes.begin(), component_sizes.end());
+    EXPECT_EQ(component_sizes, std::vector<size_t>({2, 2, 2, 3}));
     std::vector<GraphStruct> graph_components;
     GraphAlgorithms::GetBiconnectedComponents(spike_circle, graph_components);
-    EXPECT_EQ(graph_components.size(), size + 1);
-    EXPECT_EQ(graph_components[0].nodes(), 2);
-    EXPECT_EQ(graph_components[0].edges(), 1);
-    EXPECT_EQ(graph_components[1].nodes(), 2);
-    EXPECT_EQ(graph_components[1].edges(), 1);
-    EXPECT_EQ(graph_components[2].nodes(), 2);
-    EXPECT_EQ(graph_components[2].edges(), 1);
-    EXPECT_EQ(graph_components[3].nodes(), 3);
-    EXPECT_EQ(graph_components[3].edges(), 3);
+    std::vector<std::pair<INDEX, INDEX>> nodes_edges;
+    for (const auto& component : graph_components) {
+        nodes_edges.emplace_back(component.nodes(), component.edges());
+    }
+    std::sort(nodes_edges.begin(), nodes_edges.end());
+    EXPECT_EQ(nodes_edges, (std::vector<std::pair<INDEX, INDEX>>{{2, 1}, {2, 1}, {2, 1}, {3, 3}}));
 }
 
 TEST(BiconnectedComponentTestSuite, ExampleCirclesWithPathConnections) {
     int size = 3;
     int number = 2;
     int path_length = 3;
-    GraphStruct graphStruct = GraphStruct(size*number + (path_length-1)*(number - 1), {});
+    GraphStruct graphStruct = GraphStruct("circles_with_paths", (INDEX) (size*number + (path_length-1)*(number - 1)));
 
     // add circle edges
     for (int i = 0; i < number; ++i) {
         for (int j = 0; j < size; ++j) {
             NodeId src = i * size + i * (path_length - 1) + j;
             NodeId dst = i * size + i * (path_length - 1) + (j + 1) % size;
-            graphStruct.add_edge(src, dst);
+            graphStruct.AddEdge(src, dst);
         }
     }
     // add path edges
@@ -270,7 +278,7 @@ TEST(BiconnectedComponentTestSuite, ExampleCirclesWithPathConnections) {
         for (int j = 0; j < path_length; ++j) {
             NodeId src = i * (size + path_length - 1) + size-1 + j;
             NodeId dst = src + 1;
-            graphStruct.add_edge(src, dst);
+            graphStruct.AddEdge(src, dst);
         }
     }
     std::vector<std::vector<NodeId>> components;
@@ -285,14 +293,14 @@ TEST(BiconnectedComponentTestSuite, ExampleCirclesWithPathConnectionsGraphExtend
     int size = 3;
     int number = 2;
     int path_length = 3;
-    GraphExtended graphStruct = GraphExtended(size*number + (path_length-1)*(number - 1), {});
+    GraphExtended graphStruct = GraphExtended("circles_with_paths", (INDEX) (size*number + (path_length-1)*(number - 1)));
 
     // add circle edges
     for (int i = 0; i < number; ++i) {
         for (int j = 0; j < size; ++j) {
             NodeId src = i * size + i * (path_length - 1) + j;
             NodeId dst = i * size + i * (path_length - 1) + (j + 1) % size;
-            graphStruct.add_edge(src, dst);
+            graphStruct.AddEdge(src, dst);
         }
     }
     // add path edges
@@ -300,7 +308,7 @@ TEST(BiconnectedComponentTestSuite, ExampleCirclesWithPathConnectionsGraphExtend
         for (int j = 0; j < path_length; ++j) {
             NodeId src = i * (size + path_length - 1) + size-1 + j;
             NodeId dst = src + 1;
-            graphStruct.add_edge(src, dst);
+            graphStruct.AddEdge(src, dst);
         }
     }
     std::vector<std::vector<NodeId>> components;
@@ -320,4 +328,3 @@ TEST(OuterplanarSubgraphTestSuite, ExampleOuterplanarGraphData) {
 
 
 
-#endif //GOOGLE_TESTS_GRAPHALGORITHMSTESTS_H

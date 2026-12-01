@@ -2,11 +2,21 @@
 // Created by florian on 24.10.23.
 //
 
-#ifndef GOOGLE_TESTS_GRAPHCLOSURETESTS_H
-#define GOOGLE_TESTS_GRAPHCLOSURETESTS_H
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "libGraph.h"
+#include "test_utils.h"
 
 TEST(GraphClosureTestSuite, ExampleGraphClosureUnconnected){
-    GraphStruct graph = GraphStruct(2,{});
+    GraphStruct graph = GraphStruct("g", (INDEX) 2);
     GraphClosure graphClosure = GraphClosure(graph);
     GraphClosureParameters closureParameters = GraphClosureParameters({.input_set = {0}});
     graphClosure.closure(closureParameters);
@@ -20,8 +30,8 @@ TEST(GraphClosureTestSuite, ExampleGraphClosureUnconnected){
 }
 
 TEST(GraphClosureTestSuite, ExampleGraphClosureConnectedSimple){
-    GraphStruct graph = GraphStruct(2,{});
-    graph.add_edge(0, 1);
+    GraphStruct graph = GraphStruct("g", (INDEX) 2);
+    graph.AddEdge(0, 1);
     GraphClosure graphClosure = GraphClosure(graph);
     GraphClosureParameters closureParameters = GraphClosureParameters({.input_set = {0}});
     graphClosure.closure(closureParameters);
@@ -84,11 +94,26 @@ TEST(GraphClosureTestSuite, ExampleGraphClosureConnectedAdvanced){
 }
 
 TEST(GraphClosureTestSuite, ExampleClosureTree){
+    // binary tree 0 -> {1, 2}, 1 -> {3, 4}, 2 -> {5, 6}: the closure is the smallest subtree containing the input
+    GraphStruct tree = GraphStruct("binary_tree", (INDEX) 7);
+    tree.AddEdge(0, 1);
+    tree.AddEdge(0, 2);
+    tree.AddEdge(1, 3);
+    tree.AddEdge(1, 4);
+    tree.AddEdge(2, 5);
+    tree.AddEdge(2, 6);
+    GraphClosure graphClosure = GraphClosure(tree);
+    GraphClosureParameters closureParameters = GraphClosureParameters({.input_set = {3, 5}});
+    graphClosure.closure(closureParameters);
+    EXPECT_EQ(closureParameters.closed_set, std::set<NodeId>({0, 1, 2, 3, 5}));
 
-}
+    closureParameters = GraphClosureParameters({.input_set = {3, 4, 5}});
+    graphClosure.closure(closureParameters);
+    EXPECT_EQ(closureParameters.closed_set, std::set<NodeId>({0, 1, 2, 3, 4, 5}));
 
-TEST(GraphClosureTestSuite, ExampleClosureOuterplanarGraph){
-
+    closureParameters = GraphClosureParameters({.input_set = {3, 4}});
+    graphClosure.closure(closureParameters);
+    EXPECT_EQ(closureParameters.closed_set, std::set<NodeId>({1, 3, 4}));
 }
 
 
@@ -104,11 +129,14 @@ TEST(GraphClosureTestSuite, ExamplePreClosureTest){
                 GraphClosureParameters graphClosureParameters2 = GraphClosureParameters({.input_set = {(NodeId) j, (NodeId) k}});
                 graphClosureParameters2.closureType = EGraphClosureType::EXACT_GEODESIC_ITERATIVE;
                 graphClosureTestGraph.closure(graphClosureParameters);
+                graphClosureTestGraph2.closure(graphClosureParameters2);
+                // the iterative closure must agree with the exact closure
+                EXPECT_EQ(graphClosureParameters2.closed_set, graphClosureParameters.closed_set);
                 if (j==k){
                     EXPECT_EQ(graphClosureParameters.closed_set.size(), 1);
                     EXPECT_EQ(graphClosureParameters.closed_set, std::set<NodeId>({(NodeId) j}));
                 }
-                else if (testGraph.edge(j, k)){
+                else if (testGraph.IsEdge(j, k)){
                     EXPECT_EQ(graphClosureParameters.closed_set.size(), 2);
                     EXPECT_EQ(graphClosureParameters.closed_set, std::set<NodeId>({(NodeId) j, (NodeId) k}));
                 }
@@ -291,13 +319,9 @@ TEST(GraphClosureTestSuite, ExampleApproximateClosuresOuterplanarSubgraphs)
 TEST(GraphClosureTestSuite, ExampleApproximateClosuresOuterplanarSubgraphsComparison)
 {
     // load CA-GrQc graph
-    std::string path = "../../../../GraphData/RealWorld/Collaboration/CA-GrQc_component.bin";
-    // print files in path
-    // check if file exists
-    if (!std::filesystem::exists(path))
-    {
-        std::cout << "File does not exist\n";
-        return;
+    const std::string path = libgraph_test::ExternalDataDir() + "RealWorld/Collaboration/CA-GrQc_component.bin";
+    if (!std::filesystem::exists(path)) {
+        GTEST_SKIP() << "external data file missing: " << path << " (set LIBGRAPH_TEST_DATA)";
     }
 
     GraphStruct graph = GraphStruct(path);
@@ -324,4 +348,3 @@ TEST(GraphClosureTestSuite, ExampleApproximateClosuresOuterplanarSubgraphsCompar
 }
 
 
-#endif //GOOGLE_TESTS_GRAPHCLOSURETESTS_H

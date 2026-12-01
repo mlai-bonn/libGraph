@@ -6,6 +6,9 @@
 #define GOOGLE_TESTS_OUTERPLANARSTRUCTS_H
 
 #include <map>
+#include <unordered_map>
+#include <vector>
+#include "GraphBase.h"
 
 struct OuterplanarComponent{
     std::vector<GraphStruct> faces;
@@ -29,7 +32,7 @@ struct NodeOrComponent{
 };
 
 struct BBTree{
-    ~BBTree();
+    // no user-declared destructor: it would make BBTree (and OuterplanarGraphData) copy-only (K2)
     GraphStruct tree = GraphStruct();
     std::unordered_map<NodeId, std::vector<NodeId>> nodeToBBNodes;
     std::unordered_map<NodeId, NodeOrComponent> BBNodesToNodeOrComponent;

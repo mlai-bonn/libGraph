@@ -2,8 +2,18 @@
 // Created by florian on 26.10.23.
 //
 
-#ifndef GOOGLE_TESTS_OUTERPLANARSUBGRAPHSTESTS_H
-#define GOOGLE_TESTS_OUTERPLANARSUBGRAPHSTESTS_H
+#include <chrono>
+#include <filesystem>
+#include <iostream>
+#include <random>
+#include <set>
+#include <string>
+#include <vector>
+
+#include <gtest/gtest.h>
+
+#include "libGraph.h"
+#include "test_utils.h"
 
 TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSCircle){
     GraphStruct circle = SimplePatterns::Circle(4);
@@ -19,15 +29,15 @@ TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSCircle){
     //EXPECT_EQ(o2.edges(), circle.edges());
     // the same edges
     for(auto edge = circle.first_edge(); edge != circle.last_edge(); ++edge){
-        EXPECT_EQ(o1.edge((*edge).first, (*edge).second), true);
-        //EXPECT_EQ(o2.edge((*edge).first, (*edge).second), true);
+        EXPECT_EQ(o1.IsEdge((*edge).first, (*edge).second), true);
+        //EXPECT_EQ(o2.IsEdge((*edge).first, (*edge).second), true);
     }
 }
 
 TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSCircleWithDiagonals){
     GraphStruct circle_diagonals = SimplePatterns::Circle(10);
     for(int i = 1; i < 9; ++i){
-        circle_diagonals.add_edge(0, i);
+        circle_diagonals.AddEdge(0, i);
     }
 
     OuterplanarSubgraphDFS outerplanarSubgraphDFS = OuterplanarSubgraphDFS(circle_diagonals);
@@ -40,8 +50,8 @@ TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSCircleWithDiagonals){
     //EXPECT_EQ(o2.edges(), circle.edges());
     // the same edges
     for(auto edge = circle_diagonals.first_edge(); edge != circle_diagonals.last_edge(); ++edge){
-        EXPECT_EQ(o1.edge((*edge).first, (*edge).second), true);
-        //EXPECT_EQ(o2.edge((*edge).first, (*edge).second), true);
+        EXPECT_EQ(o1.IsEdge((*edge).first, (*edge).second), true);
+        //EXPECT_EQ(o2.IsEdge((*edge).first, (*edge).second), true);
     }
 }
 
@@ -60,8 +70,8 @@ TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSDoubleTriangle){
     //EXPECT_EQ(o2.edges(), doubleTriangle.edges());
     // the same edges
     for(auto edge = doubleTriangle.first_edge(); edge != doubleTriangle.last_edge(); ++edge){
-        EXPECT_EQ(o1.edge((*edge).first, (*edge).second), true);
-        //EXPECT_EQ(o2.edge((*edge).first, (*edge).second), true);
+        EXPECT_EQ(o1.IsEdge((*edge).first, (*edge).second), true);
+        //EXPECT_EQ(o2.IsEdge((*edge).first, (*edge).second), true);
     }
 }
 
@@ -79,10 +89,10 @@ TEST(OuterplanarSubgraphsTestSuite, ExampleOuterplanarDFSFullyBipartite){
 TEST(OuterplanarSubgraphDataTestSuite, ExampleOuterplanarSubgraphData){
     int size = 3;
     int circle_number = 4;
-    GraphStruct n_circles = GraphStruct(circle_number*(size - 1) + 1, {});
+    GraphStruct n_circles = GraphStruct("n_circles", (INDEX) (circle_number*(size - 1) + 1));
     for(int i = 0; i < circle_number; ++i){
         for(int j = 0; j < size; ++j){
-            n_circles.add_edge(i*(size - 1) + j, i*(size - 1) + (j + 1) % size);
+            n_circles.AddEdge(i*(size - 1) + j, i*(size - 1) + (j + 1) % size);
         }
     }
     OuterplanarGraphData outerplanarGraphData = OuterplanarGraphData(n_circles);
@@ -111,8 +121,9 @@ TEST(OuterplanarSubgraphDataTestSuite, ExampleDetailedTest) {
     size_t outerplanar_structure_runtime = 0;
     OuterplanarGraphStatistics statistics = OuterplanarGraphStatistics();
     auto graph = SimplePatterns::ErdosRenyi(nodes, edges, seed, true);
+    const std::string out_dir = libgraph_test::OutDir("ExampleDetailedTest");
     // save graph as edge list to file
-    graph.Save({.graphPath = "../tests/out/", .Name = "erdos_renyi", .Format = GraphFormat::EDGES});
+    graph.Save({.graphPath = out_dir, .Name = "erdos_renyi", .Format = GraphFormat::EDGES});
 
     auto start = std::chrono::high_resolution_clock::now();
     auto subgraphGeneration = OuterplanarSubgraphDFS(graph);
@@ -126,7 +137,7 @@ TEST(OuterplanarSubgraphDataTestSuite, ExampleDetailedTest) {
     OuterplanarGraphData outerplanarSubgraph = OuterplanarGraphData(o1);
     outerplanar_structure_runtime += std::chrono::duration_cast<std::chrono::microseconds>(
             std::chrono::high_resolution_clock::now() - start).count();
-    outerplanarSubgraph.Save({.graphPath = "../tests/out/", .Name = "erdos_renyi_outerplanar_subgraph", .Format = GraphFormat::EDGES});
+    outerplanarSubgraph.Save({.graphPath = out_dir, .Name = "erdos_renyi_outerplanar_subgraph", .Format = GraphFormat::EDGES});
 
     //Check outerplanarity + quality
     GraphAlgorithms::CheckingOuterpanarity(graph, o1, nonOuterPlanarNumber,
@@ -142,19 +153,15 @@ TEST(OuterplanarSubgraphDataTestSuite, ExampleDetailedTest) {
 
     statistics += OuterplanarGraphStatistics(o1);
     outerPlanarEdgeNum.emplace_back(o1.edges());
-    EXPECT_EQ(GraphStruct::IsConnected(graph), true);
+    EXPECT_EQ(graph.GetConnectivity(), true);
     EXPECT_EQ(nonOuterPlanarNumber, 0);
 }
 
 TEST(OuterplanarSubgraphDataTestSuite, ExampleOuterplanarGraphData) {
     // load CA-GrQc graph
-    std::string path = "../../../../GraphData/RealWorld/Collaboration/CA-GrQc_component.bin";
-    // print files in path
-    // check if file exists
-    if (!std::filesystem::exists(path))
-    {
-        std::cout << "File does not exist\n";
-        return;
+    const std::string path = libgraph_test::ExternalDataDir() + "RealWorld/Collaboration/CA-GrQc_component.bin";
+    if (!std::filesystem::exists(path)) {
+        GTEST_SKIP() << "external data file missing: " << path << " (set LIBGRAPH_TEST_DATA)";
     }
     GraphStruct graph = GraphStruct(path);
     OuterplanarSubgraphDFS outerplanarSubgraphDFS = OuterplanarSubgraphDFS(graph);
@@ -171,4 +178,3 @@ TEST(OuterplanarSubgraphDataTestSuite, ExampleOuterplanarGraphData) {
 }
 
 
-#endif //GOOGLE_TESTS_OUTERPLANARSUBGRAPHSTESTS_H

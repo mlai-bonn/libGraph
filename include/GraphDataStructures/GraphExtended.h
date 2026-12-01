@@ -5,6 +5,11 @@
 #ifndef GRAPH_EXTENDED_H
 #define GRAPH_EXTENDED_H
 
+#include <algorithm>
+#include <string>
+#include <vector>
+#include "GraphBase.h"
+
 /**
  * @brief Extended GraphBase class
  * @details This class is used to extend the GraphBase class with additional functionality, it stores visited and distance vectors for faster graph search algorithms. User this class if you do multiple BFS or DFS searches on the same graph.
@@ -19,7 +24,7 @@ public:
     explicit GraphExtended(const GraphStruct& graph);
 
     // read from path
-    explicit GraphExtended(const std::string& path);
+    explicit GraphExtended(const std::filesystem::path& path, const LoadOptions& options = {});
 
     void ResetSearchInformation();
 public:
@@ -31,24 +36,27 @@ public:
 };
 
 inline void GraphExtended::ResetSearchInformation() {
-    {
-        ++this->_visited_id;
-        if (this->_visited.size() != this->nodes()) {
-            this->_visited_id = 0;
-            this->_visited.resize(this->nodes(), this->_visited_id);
-            std::fill(this->_visited.begin(), this->_visited.end(), this->_visited_id);
-        }
-        if (this->_visited_id == 0){
-            std::fill(this->_visited.begin(), this->_visited.end(), this->_visited_id);
-        }
-        if (this->_distances.size() != this->nodes()) {
-            this->_distances.resize(this->nodes(), -1);
-        }
-        std::fill(this->_distances.begin(), this->_distances.end(), -1);
+    // A node x counts as visited in the current search iff _visited[x] == _visited_id. Stamping with an
+    // increasing id makes the reset O(1) instead of clearing _visited.
+    if (this->_visited.size() != this->nodes()) {
+        // the graph changed size (or was never searched): nothing is visited yet
+        this->_visited.assign(this->nodes(), 0);
+        this->_visited_id = 0;
     }
+    if (this->_parents.size() != this->nodes()) {
+        this->_parents.assign(this->nodes(), 0);
+    }
+    ++this->_visited_id;
+    if (this->_visited_id == 0) {
+        // the stamp wrapped around: clear the old stamps once
+        std::fill(this->_visited.begin(), this->_visited.end(), 0);
+        this->_visited_id = 1;
+    }
+    // the distances are not stamped, so this is an O(n) pass on every reset
+    this->_distances.assign(this->nodes(), static_cast<NodeId>(-1));
 }
 
-inline GraphExtended::GraphExtended(const std::string &path)  : GraphStruct(path) {
+inline GraphExtended::GraphExtended(const std::filesystem::path &path, const LoadOptions& options)  : GraphStruct(path, options) {
 
         _visited_id = 0;
         _visited = std::vector<NodeId>(this->nodes(), 0);

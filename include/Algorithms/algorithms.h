@@ -5,8 +5,7 @@
 #ifndef GOOGLE_TESTS_ALGORITHMS_H
 #define GOOGLE_TESTS_ALGORITHMS_H
 
-// GED Algorithms
-#include "GED/GED.h"
+// GED algorithms are not included here; use libGraphGED.h or Algorithms/GED/GED.h
 
 // GeodesicCore Aglorithms
 #include "GeodesicCore/CoreGrowAlgorithm.h"

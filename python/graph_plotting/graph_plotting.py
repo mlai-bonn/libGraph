@@ -1,10 +1,18 @@
+import os
+import sys
+import tempfile
+
 import matplotlib.pyplot as plt
 import networkx as nx
 
 
 def main():
-    # load graph from path
-    path = "../../Google_tests/tests/out/"
+    # directory with the graphs written by OuterplanarSubgraphDataTestSuite.ExampleDetailedTest:
+    # the first argument, or the test's output directory below the temp dir (GoogleTest's TempDir)
+    if len(sys.argv) > 1:
+        path = os.path.join(sys.argv[1], "")
+    else:
+        path = os.path.join(os.environ.get("TEST_TMPDIR", tempfile.gettempdir()), "libGraph_tests", "ExampleDetailedTest", "")
     # get erdos renyi graph
     er_graph = nx.read_edgelist(path + "erdos_renyi.edges")
     er_outerplanar = nx.read_edgelist(path + "erdos_renyi_outerplanar_subgraph.edges")

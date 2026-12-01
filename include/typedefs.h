@@ -6,6 +6,8 @@
 #define HOPS_TYPEDEFS_H
 
 #include <vector>
+#include <cstddef>
+#include <utility>
 #include "Enums.h"
 
 

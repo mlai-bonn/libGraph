@@ -14,8 +14,17 @@
 #include "iostream"
 #include <random>
 #include <filesystem>
-
-class GraphParams;
+#include <cmath>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <tuple>
+#include <type_traits>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+#include "typedefs.h"
 
 
 class StaticFunctionsLib {
@@ -26,6 +35,7 @@ public:
     template<class T>
     static T standard_deviation(const std::vector<T>& vector);
 
+    /// the median (the mean of the two middle elements for an even size); reorders the vector; throws on empty input
     template<class T>
     static T median(std::vector<T>& vector);
 
@@ -44,7 +54,7 @@ public:
     static std::vector<std::string> file_paths(const std::string & path, const std::vector<std::string>& names = {}, const std::vector<std::string>& extensions = {});
 
     static std::string printMap(const std::map<int, int> &map);
-    static void write_csv(const std::string& path, std::vector<std::vector<std::string>>& data, const char& delimiter = ',');
+    static void write_csv(const std::string& path, const std::vector<std::vector<std::string>>& data, const char& delimiter = ',');
     static void load_csv(const std::string &path, std::vector<std::vector<std::string>>& out, const char& delimiter = ',');
     static void load_csv(const std::string &path, std::map<std::string, std::vector<std::string>>& out, const char& delimiter = ',');
 
@@ -83,13 +93,15 @@ public:
 
     static void PrintStream(std::stringstream& stringstream);
 
+    /// Splits 0..dataSize-1 into kFold disjoint test folds that cover every index (sizes differ by at most one),
+    /// as (test, train) pairs; the folds depend on seed.
     static void GetkFoldIndices(int kFold, int dataSize, std::vector<std::pair<std::vector<int>, std::vector<int>>>& indices, int seed);
 
     template<class T1, class T2>
-    static std::string mapToString(std::unordered_map<T1, T2> &inputMap, const std::string &delimiter = ",");
+    static std::string mapToString(const std::unordered_map<T1, T2> &inputMap, const std::string &delimiter = ",");
 
     template<class T1, class T2>
-    static std::string mapToString(std::map<T1, T2> &inputMap, const std::string &delimiter = ",");
+    static std::string mapToString(const std::map<T1, T2> &inputMap, const std::string &delimiter = ",");
 
     template<class T1, class T2>
     static void print(std::unordered_map<T1, T2> &inputMap, const std::string &delimiter = ",");
@@ -97,16 +109,21 @@ public:
     template<class T1, class T2>
     static void print(std::map<T1, T2> &inputMap, const std::string &delimiter = ",");
 
+    /// "[a<delimiter>b<delimiter>c]"
     template<class T1>
-    static std::string vectorToString(std::vector<T1> &inputVector, const std::string &delimiter = ",");
+    static std::string vectorToString(const std::vector<T1> &inputVector, const std::string &delimiter = ",");
+    /// "[a<delimiter>b<delimiter>c]" written with the same delimiter (C5-38: it split on ' ' only)
     template<class T1>
-    static void stringToVector(std::vector<T1>& out, std::string& string);
+    static std::string vectorToString(const std::vector<T1> &inputVector, char delimiter);
+    /// reads what vectorToString writes ('[' and ']' are optional), splitting on delimiter
+    template<class T1>
+    static void stringToVector(std::vector<T1>& out, std::string& string, char delimiter = ',');
 
     template<class T1>
-    static void print(std::vector<T1> &inputVector, const std::string &delimiter = ",");
+    static void print(const std::vector<T1> &inputVector, const std::string &delimiter = ",");
 
     static void saveValuesToFile(const std::string &path, const std::vector<std::string> &header,
-                          const std::vector<std::string> &values, std::_Ios_Openmode mode);
+                          const std::vector<std::string> &values, std::ios_base::openmode mode);
 };
 
 template <class T1, class T2>
@@ -148,6 +165,10 @@ inline T StaticFunctionsLib::mean(const std::vector<T> &vector) {
 
 template<class T>
 inline T StaticFunctionsLib::standard_deviation(const std::vector<T> &vector) {
+    // the sample standard deviation is undefined for fewer than two values (was 0/0)
+    if (vector.size() < 2) {
+        return T{0};
+    }
     T m = StaticFunctionsLib::mean(vector);
     double accum = 0.0;
     std::for_each (vector.begin(),  vector.end(), [&](const double d) {
@@ -158,23 +179,18 @@ inline T StaticFunctionsLib::standard_deviation(const std::vector<T> &vector) {
 
 template<class T>
 inline T StaticFunctionsLib::median(std::vector<T> &vector) {
-    if (vector.size() % 2 == 0) {
-        const auto median_it1 = vector.begin() + vector.size() / 2 - 1;
-        const auto median_it2 = vector.begin() + vector.size() / 2;
-
-        std::nth_element(vector.begin(), median_it1 , vector.end());
-        const auto e1 = *median_it1;
-
-        //std::nth_element(vector.begin(), median_it2 , vector.end());
-        const auto e2 = *median_it2;
-
-        return (e1 + e2) / 2;
-
-    } else {
-        const auto median_it = vector.begin() + vector.size() / 2;
-        //std::nth_element(vector.begin(), median_it , vector.end());
-        return *median_it;
+    if (vector.empty()) {
+        throw std::invalid_argument("median of an empty vector");
     }
+    // C5-35: the odd case never selected the element, the even case took an arbitrary second one
+    const auto upper = vector.begin() + vector.size() / 2;
+    std::nth_element(vector.begin(), upper, vector.end());
+    if (vector.size() % 2 == 1) {
+        return *upper;
+    }
+    // the lower middle element is the largest one below upper
+    const auto lower = std::max_element(vector.begin(), upper);
+    return (*lower + *upper) / 2;
 }
 
 inline std::string StaticFunctionsLib::printMap(const std::map<int, int> &map) {
@@ -213,7 +229,7 @@ inline void StaticFunctionsLib::save(const std::string &path,const std::vector<T
     }
 }
 inline void StaticFunctionsLib::load(const std::string &path, std::vector<double> &values) {
-    std::string extension = std::filesystem::path(path).extension();
+    const std::string extension = std::filesystem::path(path).extension().string();
     if (extension.find("bin") != std::string::npos){
         std::ifstream file(path, std::ios::in | std::ios::binary);
         size_t size = 0;
@@ -238,22 +254,21 @@ inline void StaticFunctionsLib::load(const std::string &path, std::vector<double
     }
 }
 
-inline void StaticFunctionsLib::write_csv(const std::string& path, std::vector<std::vector<std::string>>& data, const char& delimiter)
+inline void StaticFunctionsLib::write_csv(const std::string& path, const std::vector<std::vector<std::string>>& data, const char& delimiter)
 {
-    std::ofstream file;
-    file.open(path);
+    std::ofstream file(path);
+    if (!file) {
+        throw std::runtime_error("write_csv: cannot write " + path);
+    }
     for (auto const& row : data) {
-        for (int i = 0; i < row.size(); ++i) {
-            if (i != row.size() - 1){
-                file << row[i] << ",";
-            }
-            else{
-                file << row[i];
+        for (size_t i = 0; i < row.size(); ++i) {
+            file << row[i];
+            if (i + 1 != row.size()) {
+                file << delimiter; // C5-38: always wrote ','
             }
         }
-        file << std::endl;
+        file << '\n';
     }
-    file.close();
 }
 
 inline void StaticFunctionsLib::load_csv(const std::string &path, std::vector<std::vector<std::string>>& out, const char& delimiter) {
@@ -281,14 +296,21 @@ inline void StaticFunctionsLib::load_csv(const std::string &path, std::map<std::
     while(std::getline(in, row))
     {
         R.clear();
+        if (!row.empty() && row.back() == '\r') {
+            row.pop_back();
+        }
         std::istringstream ss(row);
-        int col_counter = 0;
+        size_t col_counter = 0;
         while (std::getline(ss, item, delimiter)) {
             if (row_counter == 0) {
                 col_names.push_back(item);
                 out[item] = std::vector<std::string>();
             }
             else{
+                // C5-38: a row with more fields than the header used to index col_names out of bounds
+                if (col_counter >= col_names.size()) {
+                    throw std::runtime_error("load_csv: row " + std::to_string(row_counter) + " of " + path + " has more fields than the header");
+                }
                 out[col_names[col_counter]].push_back(item);
             }
             ++col_counter;
@@ -303,8 +325,12 @@ inline void StaticFunctionsLib::PrintStream(std::stringstream& stringstream) {
 }
 
 inline void StaticFunctionsLib::get_k_from_n(std::vector<int> &output, int k, int n, int seed, std::vector<int> *input) {
+    if (k < 0 || k > n) {
+        throw std::invalid_argument("get_k_from_n: k must be in [0, n]"); // C5-38: uniform_int_distribution(i, n-1) with i > n-1
+    }
     std::mt19937_64 gen(seed);
-    if (input != nullptr && input->size() == n){
+    output.clear();
+    if (input != nullptr && input->size() == static_cast<size_t>(n)){
         for (int i = 0; i < k; ++i) {
             int rand = std::uniform_int_distribution<int>(i, n-1)(gen);
             output.emplace_back((*input)[rand]);
@@ -324,7 +350,11 @@ inline void StaticFunctionsLib::get_k_from_n(std::vector<int> &output, int k, in
 }
 
 inline void StaticFunctionsLib::get_k_from_n(std::set<NodeId> &output, NodeId k, NodeId n, int seed, std::vector<NodeId> *input) {
+    if (k > n) {
+        throw std::invalid_argument("get_k_from_n: k must be in [0, n]");
+    }
     std::mt19937_64 gen(seed);
+    output.clear();
     if (input != nullptr && input->size() == n){
         for (NodeId i = 0; i < k; ++i) {
             NodeId rand = std::uniform_int_distribution<NodeId>(i, n-1)(gen);
@@ -349,9 +379,9 @@ inline size_t StaticFunctionsLib::get_vector_position(const std::vector<size_t>&
         throw std::range_error("The lengths of the two vectors have to be equal.");
     }
     size_t position = 0;
-    for (int i = 0; i < vector_lengths.size(); ++i) {
+    for (size_t i = 0; i < vector_lengths.size(); ++i) {
         size_t result = 1;
-        for (int j = i+1; j < vector_lengths.size(); ++j) {
+        for (size_t j = i+1; j < vector_lengths.size(); ++j) {
             result *= vector_lengths[j];
         }
         position += positions[i] * result;
@@ -360,13 +390,18 @@ inline size_t StaticFunctionsLib::get_vector_position(const std::vector<size_t>&
 }
 
 inline void StaticFunctionsLib::GetkFoldIndices(int kFold, int dataSize, std::vector<std::pair<std::vector<int>, std::vector<int>>>& indices, int seed) {
+    if (kFold <= 0 || dataSize < 0) {
+        throw std::invalid_argument("GetkFoldIndices: kFold must be positive and dataSize non-negative");
+    }
     std::vector<int> ind = std::vector<int>(dataSize);
     std::iota(ind.begin(), ind.end(), 0);
-    std::mt19937_64 gen(0);
+    std::mt19937_64 gen(seed); // C5-35: the seed was ignored (gen(0))
+    indices.clear();
     int maxIndex = (int) ind.size() - 1;
     for (int k = 0; k < kFold; ++k) {
         indices.emplace_back();
-        int size = (int) std::round((float) dataSize/(float) kFold);
+        // C5-35: round(n/k) per fold could leave indices in no test fold; the first n % k folds get one more
+        const int size = dataSize / kFold + (k < dataSize % kFold ? 1 : 0);
         int counter = 0;
         while(maxIndex >= 0 && counter < size){
             int rand = std::uniform_int_distribution<int>(0, maxIndex)(gen);
@@ -376,41 +411,47 @@ inline void StaticFunctionsLib::GetkFoldIndices(int kFold, int dataSize, std::ve
             ++counter;
         }
     }
+    // the training indices are the complement of the test fold (a mask instead of O(n^2) std::find)
+    std::vector<char> in_fold(dataSize, 0);
     for (int k = 0; k < kFold; ++k) {
-        for (auto x : ind) {
-            if (std::find(indices[k].first.begin(), indices[k].first.end(), x) == indices[k].first.end()){
+        for (const int x : indices[k].first) in_fold[x] = 1;
+        for (int x = 0; x < dataSize; ++x) {
+            if (!in_fold[x]) {
                 indices[k].second.emplace_back(x);
             }
         }
+        for (const int x : indices[k].first) in_fold[x] = 0;
     }
 }
 
+// C5-33: the first element is decided by position (it was decided by value, so every element equal to the first
+// lost its delimiter: {1,2,1,3} gave [1,21,3])
 template<typename T1, typename T2>
-inline std::string StaticFunctionsLib::mapToString(std::unordered_map<T1, T2> &inputMap, const std::string &delimiter) {
+inline std::string StaticFunctionsLib::mapToString(const std::unordered_map<T1, T2> &inputMap, const std::string &delimiter) {
     std::stringstream ss;
     ss << std::fixed << "{";
+    bool first = true;
     for (const auto &[k, v] : inputMap) {
-        if (v == (*inputMap.begin()).second){
-            ss << k << " : " << v;
+        if (!first) {
+            ss << delimiter << " ";
         }
-        else {
-            ss << " " << k << " : " << v;
-        }
+        ss << k << " : " << v;
+        first = false;
     }
     ss << "}";
     return ss.str();
 }
 template<typename T1, typename T2>
-inline std::string StaticFunctionsLib::mapToString(std::map<T1, T2> &inputMap, const std::string &delimiter) {
+inline std::string StaticFunctionsLib::mapToString(const std::map<T1, T2> &inputMap, const std::string &delimiter) {
     std::stringstream ss;
     ss << std::fixed << "{";
+    bool first = true;
     for (const auto &[k, v] : inputMap) {
-        if (v == (*inputMap.begin()).second){
-            ss << k << " : " << v;
+        if (!first) {
+            ss << delimiter << " ";
         }
-        else {
-            ss << " " << k << " : " << v;
-        }
+        ss << k << " : " << v;
+        first = false;
     }
     ss << "}";
     return ss.str();
@@ -424,45 +465,49 @@ inline void StaticFunctionsLib::print(std::map<T1, T2> &inputMap, const std::str
     std::cout << mapToString<T1, T2>(inputMap, delimiter) << std::endl;
 }
 template<typename T1>
-inline std::string StaticFunctionsLib::vectorToString(std::vector<T1> &inputVector, const std::string &delimiter) {
+inline std::string StaticFunctionsLib::vectorToString(const std::vector<T1> &inputVector, const std::string &delimiter) {
     std::stringstream ss;
     ss << std::fixed << "[";
-    for (const auto &v : inputVector) {
-        if (v == *inputVector.begin()){
-            ss << v;
+    for (size_t i = 0; i < inputVector.size(); ++i) {
+        if (i > 0) {
+            ss << delimiter;
         }
-        else{
-            ss << delimiter << v;
-        }
+        ss << inputVector[i];
     }
     ss << "]";
     return ss.str();
 }
 
 template<typename T1>
-inline void StaticFunctionsLib::print(std::vector<T1> &inputVector, const std::string &delimiter) {
+inline std::string StaticFunctionsLib::vectorToString(const std::vector<T1> &inputVector, const char delimiter) {
+    return vectorToString(inputVector, std::string(1, delimiter));
+}
+
+template<typename T1>
+inline void StaticFunctionsLib::print(const std::vector<T1> &inputVector, const std::string &delimiter) {
     std::cout << vectorToString<T1>(inputVector, delimiter) << std::endl;
 }
 
-inline void StaticFunctionsLib::saveValuesToFile(const std::string& path, const std::vector<std::string>& header, const std::vector<std::string>& values, std::_Ios_Openmode mode) {
-    bool newFile = std::filesystem::exists(path);
+inline void StaticFunctionsLib::saveValuesToFile(const std::string& path, const std::vector<std::string>& header, const std::vector<std::string>& values, std::ios_base::openmode mode) {
+    // C5-38: the variable used to be called newFile but held exists()
+    const bool fileExists = std::filesystem::exists(path);
     std::ofstream fs;
     fs.open(path, mode);
-    // write the file headers
-
-    if (!newFile) {
+    if (!fs) {
+        throw std::runtime_error("saveValuesToFile: cannot write " + path);
+    }
+    // write the file headers (for a new file, or when the file is overwritten)
+    if (!fileExists || !(mode & std::ios_base::app)) {
         for (const auto& string : header) {
             fs << "," << string;
         }
-        fs << std::endl;
+        fs << '\n';
     }
     fs << std::fixed;
     for (const auto& string : values) {
         fs << "," << string;
     }
-    fs << std::endl;
-    fs << std::scientific;
-    fs.close();
+    fs << '\n';
 }
 
 inline std::vector<std::string> StaticFunctionsLib::directory_paths(const std::string& path, const std::vector<std::string>& names) {
@@ -473,8 +518,8 @@ inline std::vector<std::string> StaticFunctionsLib::directory_paths(const std::s
         // check if the entry is a directory
         if (std::filesystem::is_directory(entry)) {
             // check if the directory name is in the list of names
-            if (std::find(names.begin(), names.end(), entry.path().filename()) != names.end()) {
-                paths.emplace_back(entry.path());
+            if (std::find(names.begin(), names.end(), entry.path().filename().string()) != names.end()) {
+                paths.emplace_back(entry.path().string());
             }
         }
     }
@@ -488,55 +533,46 @@ StaticFunctionsLib::file_paths(const std::string &path, const std::vector<std::s
     std::vector<std::string> paths;
     // iterate recursively over the directory
     for (const auto& entry : std::filesystem::recursive_directory_iterator(path)) {
-        // get entry
-        std::string entry_path = entry.path();
-
-
-                // check if the entry is a regular file
-                if (std::filesystem::is_regular_file(entry)) {
-                    // get filename
-                    std::string filename = entry.path().filename();
-                    // get file extension
-                    std::string extension = entry.path().extension();
-                    // check if the file extensions is in the list of extensions
-                    if (!extensions.empty()) {
-                        if (std::find(extensions.begin(), extensions.end(), entry.path().extension()) !=
-                            extensions.end()) {
-                            // check if the file name is in the list of names
-                            paths.emplace_back(entry.path());
-                        }
-                    }
-                    // check if the file name is in the list of names
-                    if (!names.empty()) {
-                        if (std::find(names.begin(), names.end(), entry.path().filename()) != names.end()) {
-                            paths.emplace_back(entry.path());
-                        }
-                    }
-                    if (names.empty() && extensions.empty()) {
-                        paths.emplace_back(entry.path());
-                    }
-            }
+        if (!std::filesystem::is_regular_file(entry)) {
+            continue;
         }
+        const std::string filename = entry.path().filename().string();
+        const std::string extension = entry.path().extension().string();
+        const bool extension_matches = !extensions.empty() &&
+            std::find(extensions.begin(), extensions.end(), extension) != extensions.end();
+        const bool name_matches = !names.empty() && std::find(names.begin(), names.end(), filename) != names.end();
+        // C5-38: a file whose name and extension both matched was added twice
+        if (extension_matches || name_matches || (names.empty() && extensions.empty())) {
+            paths.emplace_back(entry.path().string());
+        }
+    }
     // return the paths
     return paths;
 }
 
 
 template<class T1>
-inline void StaticFunctionsLib::stringToVector(std::vector<T1>& out, std::string &string) {
-    string.erase(remove(string.begin(), string.end(), '['), string.end());
-    string.erase(remove(string.begin(), string.end(), ']'), string.end());
+inline void StaticFunctionsLib::stringToVector(std::vector<T1>& out, std::string &string, char delimiter) {
+    string.erase(std::remove(string.begin(), string.end(), '['), string.end());
+    string.erase(std::remove(string.begin(), string.end(), ']'), string.end());
 
     std::stringstream ss(string);
     std::string segment;
-    std::vector<std::string> list;
-
-    while(std::getline(ss, segment, ' '))
-    {
-        list.emplace_back(segment);
-    }
-    for (const auto& x : list) {
-        out.emplace_back((T1)x);
+    while (std::getline(ss, segment, delimiter)) {
+        if (segment.empty()) {
+            continue;
+        }
+        if constexpr (std::is_same_v<T1, std::string>) {
+            out.emplace_back(segment);
+        } else {
+            // C5-38: (T1) std::string only compiled for T1 = std::string
+            std::istringstream value_stream(segment);
+            T1 value{};
+            if (!(value_stream >> value)) {
+                throw std::invalid_argument("stringToVector: cannot parse '" + segment + "'");
+            }
+            out.emplace_back(value);
+        }
     }
 }
 

@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Build and run the GoogleTest suite with gcc (with and without OpenMP).
+  tests:
+    name: tests (g++-${{ matrix.gcc }}, ${{ matrix.build_type }}, openmp=${{ matrix.openmp }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        gcc: [13, 14]
+        build_type: [Debug, Release]
+        openmp: [ON]
+        include:
+          - gcc: 14
+            build_type: Debug
+            openmp: OFF
+    env:
+      CXX: g++-${{ matrix.gcc }}
+      CC: gcc-${{ matrix.gcc }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-${{ matrix.gcc }} ninja-build
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=${{ matrix.build_type }}
+          -DCMAKE_DISABLE_FIND_PACKAGE_OpenMP=${{ matrix.openmp == 'OFF' && 'ON' || 'OFF' }}
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j 4 --timeout 900
+
+  # AddressSanitizer + UndefinedBehaviorSanitizer (+ libstdc++ assertions).
+  sanitizers:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+      CC: gcc-14
+      ASAN_OPTIONS: detect_leaks=1:abort_on_error=1
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-14 ninja-build
+      - name: Configure
+        run: cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug -DLIBGRAPH_SANITIZE=ON
+      - name: Build
+        run: cmake --build build -j
+      - name: Test
+        run: ctest --test-dir build --output-on-failure -j 4 --timeout 1800
+
+  # Every header compiles on its own, and two translation units including everything link.
+  headers-and-odr:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-14
+      - name: Per-header syntax check (without OpenMP)
+        run: tools/ci/check_headers.sh
+      - name: Per-header syntax check (with OpenMP)
+        run: tools/ci/check_headers.sh -fopenmp
+      - name: Two-TU link (without OpenMP)
+        run: tools/ci/check_odr.sh
+      - name: Two-TU link (with OpenMP)
+        run: tools/ci/check_odr.sh -fopenmp
+
+  # ODR check of the GEDLIB wrapper (only compiled with -DGEDLIB). Needs a GEDLIB checkout and Boost;
+  # GEDLIB's own headers are not multi-TU safe, so this checks for strong libGraph symbols instead of linking.
+  gedlib-odr:
+    runs-on: ubuntu-24.04
+    continue-on-error: true # depends on the external GEDLIB repository
+    env:
+      CXX: g++-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler and Boost
+        run: sudo apt-get update && sudo apt-get install -y g++-14 libboost-dev
+      - name: Fetch GEDLIB
+        run: git clone --depth 1 https://github.com/dbblumenthal/gedlib.git "$RUNNER_TEMP/gedlib"
+      - name: GEDLIB ODR check
+        run: GEDLIB_ROOT="$RUNNER_TEMP/gedlib" tools/ci/check_odr.sh --gedlib -fopenmp
+
+  # Examples and executables that need no external libraries or data.
+  examples:
+    runs-on: ubuntu-24.04
+    env:
+      CXX: g++-14
+      CC: gcc-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install compiler
+        run: sudo apt-get update && sudo apt-get install -y g++-14 ninja-build
+      - name: Configure
+        run: >
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DLIBGRAPH_BUILD_TESTS=OFF
+          -DLIBGRAPH_BUILD_EXAMPLES=ON -DLIBGRAPH_BUILD_EXECUTABLES=ON
+      - name: Build
+        run: cmake --build build -j
+      - name: Run the graph example
+        run: build/examples/graphs/GraphExamples
