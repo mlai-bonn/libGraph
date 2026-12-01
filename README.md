@@ -1,8 +1,25 @@
 # libGraph: A C++ library for graph-based tasks
 
-libGraph is a header-only C++20 library providing graph data structures, binary graph serialization, and implementations/wrappers of several graph algorithms (HOPS pattern counting, geodesic cores, graph Tukey depth, outerplanar subgraphs, spanning trees, and graph edit distance via [gedlib](https://github.com/dbblumenthal/gedlib)).
+libGraph is a header-only C++20 library providing graph data structures, binary graph serialization, and implementations/wrappers of several graph algorithms (HOPS pattern counting, geodesic cores, outerplanar subgraphs, spanning trees, and graph edit distance via [gedlib](https://github.com/dbblumenthal/gedlib)).
 
-Everything is included via the umbrella header [include/libGraph.h](include/libGraph.h).
+Include one of the umbrella headers:
+
+| Header | Content | Dependencies |
+|---|---|---|
+| [libGraph.h](include/libGraph.h) | graph classes, I/O, closures, algorithms | none |
+| [libGraphHops.h](include/libGraphHops.h) | the above plus HOPS | OpenMP optional (single-threaded without it) |
+| [libGraphGED.h](include/libGraphGED.h) | `libGraph.h` plus graph edit distance | none for edit paths; GEDLIB and Boost for the GEDLIB wrapper (define `GEDLIB`) |
+
+## Usage
+
+With CMake (`add_subdirectory` or `FetchContent`):
+
+```cmake
+add_subdirectory(libGraph)
+target_link_libraries(my_target PRIVATE libGraph::libGraph)  # or libGraph::Hops, which also links OpenMP if found
+```
+
+Without CMake, add `include/` to the include path and compile as C++20.
 
 ## Repository layout
 
@@ -11,40 +28,39 @@ Everything is included via the umbrella header [include/libGraph.h](include/libG
 | `include/` | The library itself (header-only) |
 | `include/GraphDataStructures/` | Graph classes (`GraphBase.h`, `GraphData.h`, …) |
 | `include/Algorithms/` | GED wrapper, geodesic core, outerplanar subgraphs, spanning trees, metric approximation |
-| `include/Hops/` | HOPS embedding/pattern counting |
+| `include/Hops/` | HOPS embedding/pattern counting and its ChoPS extensions |
 | `include/Closures/` | Graph closure operators |
 | `include/io/` | File evaluation and I/O helpers |
-| `examples/` | Standalone example projects (`graphs`, `tu_datasets`, `algorithms/ged`), each with its own `CMakeLists.txt` |
-| `executables/` | Experiment/utility binaries (`graph_conversions`, `test`, `geodesic_core`) |
-| `Google_tests/` | GoogleTest test suite (`Google_tests/CMakeLists.txt`) |
+| `examples/` | Standalone example projects (`graphs`, `tu_datasets`, `algorithms/ged`), each with its own `CMakeLists.txt`; `graphs` and `tu_datasets` are also part of the root build |
+| `executables/` | `graph_conversions` (graph format converter); `test` is a legacy harness that no longer builds |
+| `Google_tests/` | GoogleTest test suite |
+| `tools/ci/` | Header self-containment and ODR checks used by CI |
 | `python/graph_plotting/` | Python helper for plotting graphs |
 | `cmake/` | `FindGUROBI.cmake` for the optional Gurobi-based exact GED methods |
 
-Note: there is no root `CMakeLists.txt`; each example/executable/test project is configured separately and adds `include/` to its include path.
-
 ## Requirements
 
-- C++20 compiler (some example projects pin `g++-11`)
-- CMake ≥ 3.20
-- OpenMP (used by HOPS and the test/example projects)
-- Boost Graph (used by the GED evaluation code)
-- Optional: [gedlib](https://github.com/dbblumenthal/gedlib) for graph edit distance (enabled with `#define GEDLIB`)
+- C++20 compiler (CI uses g++ 13 and 14)
+- CMake ≥ 3.21 (for the root project)
+- Optional: OpenMP (parallel HOPS runs)
+- Optional: [gedlib](https://github.com/dbblumenthal/gedlib) and Boost for computing graph edit distances (enabled with `#define GEDLIB`)
 - Optional: Gurobi for the exact GED methods F1/F2/COMPACT_MIP (enabled with `#define GUROBI`)
 
 ## Graph classes
 
 - **GraphStruct**: undirected (labeled) graph
 - **DGraphStruct**: directed (labeled) graph
-- **DDGraphStruct**: directed graph with node and edge features
-- **UDGraphStruct**: undirected graph with node and edge features
+- **DDataGraph**: directed graph with node and edge features
+- **UDataGraph**: undirected graph with node and edge features
 - **GraphData\<T\>**: collection of graphs of one of the above classes, for saving and loading multiple graphs in one file
 
 ## Algorithms
 
 ### HOPS [(paper)](https://dl.acm.org/doi/10.1145/3394486.3403180)
 Estimating pattern (tree/graph) embedding counts by sampling.
-1. Construct class: `Hops(GraphData, Parameters)`
-2. Run hops: `Hops::Run(int graphId, GraphStruct pattern, RunParameters)`
+1. Construct class: `Hops(GraphData<GraphStruct> graphs, std::string out_path = "")`
+2. Run hops: `Hops::Run(size_t graphId, GraphStruct& pattern, RunParameters)`
+3. Read the result from `hops.hopsEvaluation` (e.g. `hopsEstimation`)
 
 Notes:
 - Random streams: `FastRun` (`iteration_per_node`) seeds the generator of every root image from (seed, root image),
@@ -54,12 +70,12 @@ Notes:
   **since that fix a given seed produces different numbers than before.**
 - A user `RunParameters::spanningTree` must be directed away from its root (one node of in-degree 0, all others
   in-degree 1); otherwise `Run` throws `std::invalid_argument` (ChoPS-L1).
+- The ChoPS extensions (plans, root distributions, re-weighting, diagnostics; see `include/Hops/HopsOptions.h` and
+  `RunParameters`) are off by default. With the defaults a given seed gives the results of the plain sampler.
 - `Evaluation::threads` is the number of threads that actually ran (ChoPS-L4).
 
 ### Geodesic Core [(paper)](https://arxiv.org/abs/2206.07350)
 See `include/Algorithms/GeodesicCore/`.
-
-### Graph Tukey Depth [(paper)](https://ceur-ws.org/Vol-3341/KDML-LWDA_2022_CRC_705.pdf)
 
 ### Outerplanar subgraphs & spanning trees
 Maximal outerplanar subgraph algorithms (Mitchell, DFS-based) and spanning tree utilities in `include/Algorithms/Graph/`.
@@ -82,55 +98,56 @@ git clone https://github.com/dbblumenthal/gedlib.git
       python install.py
       ```
       to build the library.
-3. Define `GEDLIB` before including `libGraph.h` (and `GUROBI` if the MIP-based exact methods are wanted).
-4. [examples/algorithms/ged](examples/algorithms/ged) contains a complete example using gedlib with our graph classes.
+3. Define `GEDLIB` before including `libGraphGED.h` (and `GUROBI` if the MIP-based exact methods are wanted).
+4. [examples/algorithms/ged](examples/algorithms/ged) contains a complete example using gedlib with our graph classes. Its [CMakeLists.txt](examples/algorithms/ged/CMakeLists.txt)
+   shows the include paths and libraries (configure it on its own; override the gedlib location with `-DGEDLIB_ROOT=...`).
 
 ## Tests
 
-The GoogleTest suite lives in `Google_tests/` (graph classes, algorithms, closures, cores, outerplanar subgraphs):
+The GoogleTest suite in `Google_tests/` covers the graph classes, I/O, algorithms, closures, cores, outerplanar subgraphs, HOPS and the GED edit paths:
 
 ```bash
-cd Google_tests && cmake -B build && cmake --build build && ./build/Google_Tests_run
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
+ctest --test-dir build --output-on-failure -j 8
 ```
 
-The GED module is currently not covered by the test suite (see [TODO.md](TODO.md)).
+Every `Google_tests/tests/*.cpp` file becomes its own executable. googletest is downloaded unless `Google_tests/lib` contains a checkout. Tests that need external graph data are skipped if it is missing (set its location with the environment variable `LIBGRAPH_TEST_DATA`). The GEDLIB wrapper itself is not covered by the suite.
 
-## Binary graph format (`.bgfs` for graphs with fewer than 2^32 edges, `.bgf` otherwise)
+| CMake option | Default | Effect |
+|---|---|---|
+| `LIBGRAPH_BUILD_TESTS` | ON if top-level | build the test suite |
+| `LIBGRAPH_SANITIZE` | OFF | build the tests with ASan and UBSan |
+| `LIBGRAPH_BUILD_EXAMPLES` | OFF | build `examples/graphs` and `examples/tu_datasets` |
+| `LIBGRAPH_BUILD_EXECUTABLES` | OFF | build `executables/graph_conversions` |
 
-|  Parameter Type  |             Description              |
-|:----------------:|:------------------------------------:|
-|     **int**      |    *compatibility_format_version*    |
-|     **int**      |            *graph_number*            |
-|                  |      **Repeat for each graph**       |
-| **unsigned int** |    string length of *graph_name*     |
-|    **string**    |             *graph_name*             |
-|     **enum**     |             *graph_type*             |
-|    **size_t**    |            *node_number*             |
-| **unsigned int** |           *node_features*            |
-|                  |                                      |
-|                  |  **Repeat for every node feature**   |
-| **unsigned int** | string length of *node_feature_name* |
-|    **string**    |         *node_feature_name*          |
-|                  |                                      |
-|    **size_t**    |            *edge_number*             |
-| **unsigned int** |           *edge_features*            |
-|                  |                                      |
-|                  |  **Repeat for every edge feature**   |
-| **unsigned int** | string length of *edge_feature_name* |
-|    **string**    |         *edge_feature_name*          |
-|                  |                                      |
-|                  |      **Repeat for each graph**       |
-|                  |                                      |
-|                  |      **Repeat for every node**       |
-|    **double**    |           *node_feature_i*           |
-|                  |                                      |
-|    **size_t**    |             *edge_head*              |
-|    **size_t**    |             *edge_tail*              |
-|                  |      **Repeat for every edge**       |
-|    **double**    |           *edge_feature_i*           |
+`tools/ci/check_headers.sh` and `tools/ci/check_odr.sh` check that every header compiles on its own and that two translation units link; run them with and without `-fopenmp` after changing headers.
+
+## Binary graph formats (`.bgf`, `.bgfs`)
+
+`.bgfs` is the compact variant and the default of `Save`: it stores counts and node ids as 32-bit integers, so it needs fewer than 2^32 nodes and edges. It also stores node features as `unsigned int`; use `.bgf` for real-valued or negative node features. Edge features are doubles in both formats.
+
+All headers come first, then all bodies in the same order.
+
+| Field | `.bgf` | `.bgfs` |
+|---|---|---|
+| **File** | | |
+| format version (= 1) | int | int |
+| number of graphs | int | int |
+| **Header, for each graph** | | |
+| length of the graph name, graph name | unsigned int, bytes | unsigned int, bytes |
+| graph type | enum `GraphType` | enum `GraphType` |
+| number of nodes | size_t | unsigned int |
+| number of node features | unsigned int | unsigned int |
+| per node feature: name length, name | unsigned int, bytes | unsigned int, bytes |
+| number of edge records | size_t | unsigned int |
+| number of edge features | unsigned int | unsigned int |
+| per edge feature: name length, name | unsigned int, bytes | unsigned int, bytes |
+| **Body, for each graph** | | |
+| per node: each node feature | double | unsigned int |
+| per edge: source, destination | size_t, size_t | unsigned int, unsigned int |
+| per edge, after its ids: each edge feature | double | double |
+
+Undirected graphs store every edge once (source ≤ destination), directed graphs every arc; self-loops are stored once.
 
 Note: the format stores raw in-memory representations (`size_t`, enum values), so files are not portable across platforms with different type sizes or endianness.
-
-## Known issues
-
-A code review (June 2026) identified several bugs and structural improvements; see [TODO.md](TODO.md) for the prioritized list.
